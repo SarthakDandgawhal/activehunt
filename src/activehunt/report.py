@@ -131,6 +131,14 @@ def build_recommendations(findings: Findings) -> list[str]:
             "hint(s) across its checks. Work through the Finding rows in the adPEAS section first (ADCS, ACL, "
             "delegation, GPO, and credential checks) and confirm each one in the adPEAS HTML report."
         )
+    recon = findings.recon or {}
+    recon_stats = recon.get("stats") or {}
+    if recon and (int(recon_stats.get("vulnerabilities") or 0) > 0 or int(recon_stats.get("misconfigurations") or 0) > 0):
+        recommendations.append(
+            f"Pre-auth enumeration found {recon_stats.get('vulnerabilities', 0)} vulnerability/vulnerabilities and "
+            f"{recon_stats.get('misconfigurations', 0)} misconfiguration(s) reachable without credentials. "
+            "Remediate the Critical and High rows first; see the Pre-auth findings section and recon/recon.html."
+        )
     recommendations.append(
         "Deploy LAPS or Windows LAPS on member hosts that do not have it, and keep local administrator rights "
         "separate from domain admin accounts (tiered administration)."
@@ -189,6 +197,14 @@ def render_markdown(collection: Collection, findings: Findings) -> str:
             f"- **adPEAS {findings.adpeas.get('tool_version', '')}:** {adpeas_counts.get('Finding', 0)} finding(s), "
             f"{adpeas_counts.get('Hint', 0)} hint(s), {adpeas_counts.get('Note', 0)} note(s); "
             f"{'complete' if findings.adpeas.get('complete', True) else 'incomplete scan'}."
+        )
+    if findings.recon:
+        recon_stats = findings.recon.get("stats") or {}
+        lines.append(
+            f"- **Pre-auth enumeration:** {recon_stats.get('critical', 0)} critical, {recon_stats.get('high', 0)} high, "
+            f"{recon_stats.get('medium', 0)} medium, {recon_stats.get('low', 0)} low, {recon_stats.get('info', 0)} info; "
+            f"{recon_stats.get('vulnerabilities', 0)} vulnerability/vulnerabilities and "
+            f"{recon_stats.get('misconfigurations', 0)} misconfiguration(s)."
         )
     lines.append("")
 
@@ -372,6 +388,64 @@ def render_markdown(collection: Collection, findings: Findings) -> str:
             lines.append(f"- {note}")
         lines.append("")
 
+    # -- pre-auth findings ---------------------------------------------
+    recon = findings.recon or {}
+    if recon:
+        recon_stats = recon.get("stats") or {}
+        lines.append("## Pre-auth findings and detected vulnerabilities")
+        lines.append("")
+        lines.append(
+            f"Unauthenticated enumeration against `{recon.get('target', '')}` "
+            f"({recon.get('resolved_ip') or 'unresolved'}), domain {recon.get('discovered_domain') or 'unknown'}, "
+            f"DC {recon.get('discovered_dc') or 'unknown'}; nmap "
+            f"{'available' if recon.get('nmap_available') else 'not available'}."
+        )
+        lines.append("")
+        lines.append(
+            f"{recon_stats.get('critical', 0)} critical, {recon_stats.get('high', 0)} high, "
+            f"{recon_stats.get('medium', 0)} medium, {recon_stats.get('low', 0)} low, "
+            f"{recon_stats.get('info', 0)} info | "
+            f"{recon_stats.get('vulnerabilities', 0)} vulnerability/vulnerabilities and "
+            f"{recon_stats.get('misconfigurations', 0)} misconfiguration(s)."
+        )
+        lines.append("")
+        if recon.get("roastable_users"):
+            lines.append("AS-REP roastable accounts: " + ", ".join(recon["roastable_users"]) + ".")
+            lines.append("")
+        recon_findings = recon.get("findings") or []
+        if recon_findings:
+            shown = recon_findings[:40]
+            rows = [
+                [
+                    item.get("severity", ""),
+                    item.get("category", ""),
+                    item.get("target", ""),
+                    item.get("title", "") + (f" ({item['cve']})" if item.get("cve") else ""),
+                    truncate(item.get("detail", ""), 160),
+                ]
+                for item in shown
+            ]
+            lines.append(md_table(["Severity", "Category", "Target", "Finding", "Detail"], rows))
+            lines.append("")
+            if len(recon_findings) > len(shown):
+                lines.append(
+                    f"Showing {len(shown)} of {len(recon_findings)} pre-auth findings. "
+                    "The full list is in `recon/recon.html` and `recon/recon.json`."
+                )
+                lines.append("")
+        artifacts = recon.get("artifacts") or {}
+        if artifacts:
+            artifact_bits = []
+            for key, label in (("html", "HTML"), ("markdown", "Markdown"), ("json", "JSON"), ("asrep", "AS-REP hashes")):
+                if artifacts.get(key):
+                    artifact_bits.append(f"`recon/{artifacts[key]}` ({label})")
+            if artifact_bits:
+                lines.append("Pre-auth artifacts: " + ", ".join(artifact_bits) + ".")
+                lines.append("")
+        for error in recon.get("errors") or []:
+            lines.append(f"- {error}")
+        lines.append("")
+
     # -- notes ---------------------------------------------------------
     lines.append("## Collection notes")
     lines.append("")
@@ -422,6 +496,13 @@ def print_console_summary(console: Any, collection: Collection, findings: Findin
             f"{adpeas_counts.get('Finding', 0)} finding(s), {adpeas_counts.get('Hint', 0)} hint(s), "
             f"{adpeas_counts.get('Note', 0)} note(s) | complete: "
             f"{'yes' if findings.adpeas.get('complete', True) else 'no'}"
+        )
+    if findings.recon:
+        recon_stats = findings.recon.get("stats") or {}
+        console.line(
+            f"  Pre-auth recon: {recon_stats.get('critical', 0)} critical, {recon_stats.get('high', 0)} high, "
+            f"{recon_stats.get('medium', 0)} medium, {recon_stats.get('vulnerabilities', 0)} vulnerability/vulnerabilities, "
+            f"{recon_stats.get('misconfigurations', 0)} misconfiguration(s)"
         )
     if findings.paths:
         console.heading("Shortest attack paths")

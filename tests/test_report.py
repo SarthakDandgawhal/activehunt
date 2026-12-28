@@ -4,7 +4,7 @@ from activehunt.models import Collection, Domain
 from activehunt.report import build_recommendations, md_table, render_markdown
 from activehunt.report_html import render_html, render_path_svg
 
-from conftest import SID_DOMAIN_ADMINS, SID_SVC_SQL, make_adpeas_report
+from conftest import SID_DOMAIN_ADMINS, SID_SVC_SQL, make_adpeas_report, make_recon_result
 
 
 def test_markdown_report_contains_all_sections(collection):
@@ -189,3 +189,47 @@ def test_reports_without_adpeas_have_no_adpeas_section(collection):
     findings = analyze(collection).findings
     assert "adPEAS assessment" not in render_markdown(collection, findings)
     assert "adPEAS assessment" not in render_html(collection, findings)
+
+
+# -- pre-auth recon integration ---------------------------------------
+def test_markdown_and_html_include_recon_section(collection):
+    collection.recon = make_recon_result()
+    findings = analyze(collection).findings
+    markdown = render_markdown(collection, findings)
+    html = render_html(collection, findings)
+    for needle in [
+        "## Pre-auth findings and detected vulnerabilities",
+        "- **Pre-auth enumeration:** 2 critical, 1 high",
+        "CVE-2017-0144",
+        "AS-REP roastable accounts: svc_backup",
+        "Unauthenticated LDAP directory enumeration allowed",
+        "Pre-auth artifacts: `recon/recon.html` (HTML)",
+    ]:
+        assert needle in markdown, f"missing in markdown report: {needle!r}"
+    for needle in [
+        "Pre-auth findings and detected vulnerabilities",
+        "CVE-2017-0144",
+        "AS-REP roastable accounts",
+        "badge-red",
+        "recon/recon.html",
+    ]:
+        assert needle in html, f"missing in html report: {needle!r}"
+    recommendations = " ".join(build_recommendations(findings))
+    assert "Pre-auth enumeration found 2 vulnerability/vulnerabilities and 2 misconfiguration(s)" in recommendations
+    assert 'src="http' not in html and 'href="http' not in html and "<script" not in html
+
+
+def test_reports_without_recon_have_no_recon_section(collection):
+    findings = analyze(collection).findings
+    assert "Pre-auth findings" not in render_markdown(collection, findings)
+    assert "Pre-auth findings" not in render_html(collection, findings)
+
+
+def test_html_report_escapes_recon_text(collection):
+    report = make_recon_result()
+    report.findings[0].title = "<script>alert('recon')</script>"
+    collection.recon = report
+    findings = analyze(collection).findings
+    html = render_html(collection, findings)
+    assert "<script>alert" not in html
+    assert "&lt;script&gt;" in html

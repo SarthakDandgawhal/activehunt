@@ -230,3 +230,24 @@ def test_load_config_accepts_adpeas_keys(tmp_path):
     assert cfg["adpeas_modules"] == "Creds,Rights"
     assert cfg["adpeas_scan_timeout"] == 900
     assert cfg["tools_dir"] == "/opt/adpeas-tools"
+
+
+def test_load_config_accepts_recon_keys(tmp_path):
+    path = tmp_path / "recon.yaml"
+    path.write_text(
+        "recon: true\n"
+        "recon_users: C:/tools/users.txt\n"
+        "recon_domain: corp.local\n"
+        "recon_nmap_profile: quick\n"
+        "recon_nmap_timeout: 300\n"
+        "recon_nameserver: 10.0.0.10\n"
+        "recon_timeout: 4\n"
+        "recon_skip: smb,kerberos\n"
+        "target: 10.0.0.10\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg["recon"] is True
+    assert cfg["recon_nmap_profile"] == "quick"
+    assert cfg["recon_skip"] == "smb,kerberos"
+    assert cfg["target"] == "10.0.0.10"

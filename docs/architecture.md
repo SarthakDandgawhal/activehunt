@@ -22,6 +22,7 @@ ActiveHunt is a small Python package with a linear pipeline: collect, persist, a
 | `sessions.py` | SMB/RPC session, interactive logon, and local admin enumeration |
 | `kerberos.py` | Kerberoasting, AS-REP roasting, Hashcat formatting, hash files |
 | `adpeas.py` | Optional adPEAS integration: pinned upstream fetch, PowerShell wrapper generation, run, JSON export parsing |
+| `recon.py` | Unauthenticated pre-auth AD enumeration: nmap runner/XML parser, DNS SRV, port probes, anonymous LDAP, SMB null session, Kerberos AS-REQ probing, findings engine and reports |
 | `models.py` | Dataclasses for every object type and the `Collection` container |
 | `graph.py` | Attack graph construction and shortest-path search |
 | `analysis.py` | Findings, privileged closure, path selection, collection notes |
@@ -71,6 +72,8 @@ ActiveHunt is a small Python package with a linear pipeline: collect, persist, a
 `kerberos.py` sits beside this pipeline. `roast` collects only the user list (or loads it from `collection.json`), requests tickets, and writes `hashes/`.
 
 `adpeas.py` is a second side path. On Windows, `adpeas run` or `collect --adpeas` locates the external adPEAS script (fetched beforehand from upstream), runs it through a generated PowerShell wrapper, and stores an `AdPEASReport` on the collection. Analysis and reports then include it.
+
+`recon.py` is a third, credential-free path. `activehunt recon` or `collect --recon` takes an IP or DNS name, probes services and protocol weaknesses without authenticating, and stores a `ReconResult` with typed findings, vulnerabilities, and misconfigurations. `Collection.recon` is serialized and rendered in the reports.
 
 ## Collection
 
@@ -292,6 +295,25 @@ Highlights are sorted (Finding before Hint, then module, check, subject) and cap
 
 **CLI.** `activehunt adpeas fetch` and `activehunt adpeas run` are subcommands; `collect` accepts the same integration as `--adpeas*` flags. `collect --adpeas` runs a preflight (platform, script lookup, credential compatibility) before LDAP, so an unsupported setup fails without touching the domain. `adpeas run --merge-collection` attaches the report to a saved collection and rewrites `collection.json`, `findings.json`, `report.md`, and `report.html` beside it.
 
+## Unauthenticated recon
+
+`recon.py` implements credential-free reconnaissance from an IP address or DNS name. All authenticated commands are untouched.
+
+**Steps.** `run_recon()` resolves the target and runs up to six independent steps (controlled by `--skip`):
+
+1. **Port probes (`probe_ports`):** concurrent TCP connect to 14 AD ports, classifying open/closed/filtered.
+2. **nmap (`run_nmap`):** optional; locates `nmap` on `PATH`, builds `nmap -Pn -T3 --open -sV --script-timeout 30s` with a curated safe NSE script list (`smb-vuln-ms17-010`, `smb-vuln-ms08-067`, `smb-security-mode`, `smb2-security-mode`, `smb-protocols`, `ldap-rootdse`, `ssl-cert`, etc.), writes XML via `-oX`, and parses it with `xml.etree.ElementTree`. Profiles: `off`, `quick` (`-F`), `default` (AD ports), `thorough` (`--top-ports 1000 -O`). Nmap's richer service details are merged over the built-in port results. If nmap is missing, a note is recorded and built-in checks proceed.
+3. **DNS SRV (`query_srv_records`):** raw UDP DNS queries implemented with `struct` and `socket` (no dnspython dependency), with label pointer decompression. Queries `_ldap._tcp.dc._msdcs.<domain>`, `_kerberos._tcp`, `_gc._tcp`, `_kpasswd._tcp`, and `_ldap._tcp.pdc._msdcs`. Nameserver order: `--nameserver`, the target IP (usually a DC/DNS server), then system resolvers from `/etc/resolv.conf` or `ipconfig /all`.
+4. **Anonymous LDAP (`ldap_anonymous_enum`):** uses `LDAPClient.connect_anonymous()` (Impacket `LDAPConnection.login('', '', authenticationChoice='simple')`), reads the RootDSE, and attempts unauthenticated subtree searches for domains, users, groups, and computers. A denied bind is recorded as a good-posture Info finding.
+5. **SMB null session (`smb_null_session`):** `SMBConnection.login('', '', domain='')` followed by server OS/name/domain getters, `listShares()` (via `srvsvc`), `isSigningRequired()`, and a separate Guest-account login check.
+6. **Kerberos AS-REQ (`kerberos_user_enum`):** sends an AS-REQ without pre-authentication per username and classifies the KDC response: `KDC_ERR_PREAUTH_REQUIRED` = exists, `KDC_ERR_C_PRINCIPAL_UNKNOWN` = unknown, `KDC_ERR_CLIENT_REVOKED` = disabled, `KDC_ERR_KEY_EXPIRED` = expired, AS-REP = roastable. AS-REP enc-parts are formatted with `format_asrep_hash()` from `kerberos.py`.
+
+The realm is chosen in order: SRV `_ldap._tcp.dc._msdcs.<domain>`, anonymous LDAP `defaultNamingContext`, SMB `server_dns_domain`, `--domain` hint, then the DNS suffix of the target name. Failures in any step are appended to `ReconResult.errors` and do not abort the scan.
+
+**Findings.** `build_findings()` converts observations into `ReconFinding` records with `id`, `title`, `severity` (`Critical`/`High`/`Medium`/`Low`/`Info`), `category` (`vulnerability`/`misconfiguration`/`enumerate`/`service`), `target`, `detail`, `evidence`, `recommendation`, `cve`, and `is_vulnerability`. Nmap `smb-vuln-*` scripts with `VULNERABLE` become vulnerability findings with the CVE/MS ID extracted from the output. Other rules flag SMB signing, SMBv1, LM/NTLMv1, self-signed/expired TLS certificates, LDAP without LDAPS, anonymous LDAP bind/enumeration, obsolete functional level, SMB null session, Guest access, anonymous SYSVOL/NETLOGON shares, end-of-life OS, Kerberos user enumeration, and AS-REP roastable accounts. Findings are sorted by severity and renumbered `RECON-001` onward. `stats` counts rows per severity plus `vulnerabilities` and `misconfigurations` separately.
+
+**Output.** `write_recon_outputs()` writes `recon.json`, `recon.md`, `recon.html`, `nmap.xml` (when nmap ran), and `hashes/asrep.txt` (when roastable accounts were found). `render_recon_html()` reuses the report CSS for a self-contained page with severity cards and an AS-REP accounts panel. `print_recon_summary()` prints the severity-ordered console table. `analysis.py` copies `Collection.recon` into `Findings.recon`, adds `recon_*` stats, and `report.py`/`report_html.py` render a "Pre-auth findings and detected vulnerabilities" section in the unified reports.
+
 ## Reports
 
 `report.py` renders Markdown from the collection and findings. Path steps look like `` `A` --Edge--> `B` ``. Tables escape `|` and collapse newlines. Recommendations are generated from the findings: privileged roastable accounts, general Kerberoasting, pre-authentication, unconstrained delegation, DCSync, RBCD, path breaking, LAPS, and event logging.
@@ -312,7 +334,7 @@ The console summary prints counts, the five shortest paths, and the output file 
 
 ## Testing
 
-All 134 tests run offline. On non-Windows hosts the Windows-only PowerShell stub test is skipped (133 passed, 1 skipped):
+All 169 tests run offline. On non-Windows hosts the Windows-only PowerShell stub test is skipped (168 passed, 1 skipped):
 
 - `tests/conftest.py` builds a synthetic domain (six users, seven groups, four computers, two OUs, one GPO, two containers, ACLs, sessions, local admins), a fake LDAP client that returns LDAP-shaped attribute dictionaries, and synthetic adPEAS results (both a parsed `AdPEASReport` and a raw `CacheVersion` 1 JSON export).
 - Security descriptors in tests are real self-relative descriptors built with Impacket's `ldaptypes`, so the ACL parser is tested against real binary input rather than hand-written dictionaries.
@@ -321,7 +343,8 @@ All 134 tests run offline. On non-Windows hosts the Windows-only PowerShell stub
 - `test_bloodhound.py` validates the exported payload shape, membership links, child objects, and zip contents.
 - `test_analysis.py` checks graph edges, the DCSync collapse, privileged closure, default and custom path searches, note generation, and adPEAS inclusion.
 - `test_adpeas.py` covers the JSON parser (severities, category counts, subject/text fallbacks, incomplete exports, truncation, rejected inputs), license-gated fetching and caching, script lookup precedence, module validation, credential mapping, wrapper contents, and run failures/timeouts. On Windows it also writes a stub adPEAS module that implements `Invoke-adPEAS`, `Connect-adPEAS`, and `Disconnect-adPEAS`, then executes the generated wrapper with the real Windows PowerShell in password, Windows-auth, and NT-hash modes to verify the plumbing end to end.
-- `test_cli.py` runs `collect`, `enum`, `paths`, `report`, `roast`, and `adpeas fetch`/`adpeas run` end to end with the fake LDAP client and monkeypatched remote/roast/adPEAS calls, including the full output tree, the `--sessions --local-admins` flag path, `collect --adpeas`, and merge into a saved collection.
+- `test_recon.py` covers target resolution, nmap command building and XML parsing (with a realistic nmap XML fixture), DNS name encoding/pointer decompression and SRV lookup, port state probing, anonymous LDAP allowed/denied, SMB null session allowed/denied, Kerberos error/AS-REP classification, findings generation for vulnerabilities and misconfigurations, renderers, output files, `run_recon()` orchestration and step errors, and `Collection` round-trips with a `ReconResult`.
+- `test_cli.py` runs `collect`, `enum`, `paths`, `report`, `roast`, `adpeas fetch`/`adpeas run`, and `recon` end to end with the fake LDAP client and monkeypatched remote/roast/adPEAS/recon calls, including the full output tree, `--sessions --local-admins`, `collect --adpeas`, `collect --recon`, recon config/user-file loading, and merges into a saved collection.
 
 ## Extending
 
@@ -340,3 +363,4 @@ All 134 tests run offline. On non-Windows hosts the Windows-only PowerShell stub
 - BloodHound export targets the legacy v5 schema.
 - Roasting requests every SPN of every enabled account; there is no per-account filter beyond `--from-collection` and your own edits to the collection.
 - The adPEAS integration runs only on Windows with PowerShell 5.1, needs a user-fetched adPEAS copy (not bundled, separate license), rejects ccache credentials, expects adPEAS JSON `CacheVersion` 1, and stores at most 250 Finding/Hint rows in the collection.
+- `recon` depends on nmap being installed for NSE vulnerability scripts; without nmap, built-in port/DNS/LDAP/SMB/Kerberos checks still run. DNS SRV queries need a reachable DNS server (the target DC or `--nameserver`). Kerberos user enumeration uses a small built-in username list unless `--users` is supplied, and AS-REQ probes are visible in 4768 logs.

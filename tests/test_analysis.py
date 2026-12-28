@@ -22,6 +22,7 @@ from conftest import (
     SID_WS01,
     make_adpeas_report,
     make_collection,
+    make_recon_result,
 )
 
 
@@ -289,3 +290,20 @@ def test_incomplete_adpeas_scan_adds_note(collection):
     assert any(
         "adPEAS scan did not complete" in note and "Domain, Creds" in note for note in findings.notes
     )
+
+
+# -- pre-auth recon integration ---------------------------------------
+def test_no_recon_keeps_findings_section_empty(collection):
+    findings = analyze(collection).findings
+    assert findings.recon == {}
+    assert "recon_findings" not in findings.stats
+
+
+def test_recon_results_are_included_in_findings(collection):
+    collection.recon = make_recon_result()
+    findings = analyze(collection).findings
+    assert findings.recon["target"] == "10.0.0.10"
+    assert findings.recon["stats"]["vulnerabilities"] == 2
+    assert findings.stats["recon_findings"] == 5
+    assert findings.stats["recon_vulnerabilities"] == 2
+    assert findings.stats["recon_misconfigurations"] == 2

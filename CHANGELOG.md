@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0 - 2026-12-28
+
+Unauthenticated (pre-auth) AD enumeration and nmap integration:
+
+- New `activehunt recon --target <ip-or-dns>` command requiring no credentials. Runs TCP port probes, optional nmap with curated NSE scripts, DNS SRV discovery, anonymous LDAP RootDSE and object queries, SMB null-session/Guest checks, and Kerberos AS-REQ user/AS-REP probing.
+- Clear findings output with severity (`Critical`, `High`, `Medium`, `Low`, `Info`), vulnerability and misconfiguration counts, CVE/MS identifiers, evidence, and recommendations. Prints a console table and writes `recon.html`, `recon.md`, `recon.json`, optional `nmap.xml`, and `hashes/asrep.txt` for roastable accounts.
+- nmap is optional: missing binary is reported as a note and built-in checks still run. Profiles `off`, `quick`, `default`, `thorough`; `--nmap-args`, `--nmap-bin`, `--nameserver`, `--users`, `--timeout`, `--skip`.
+- `collect --recon` runs the pre-auth phase before authenticated collection, saves `recon/` artifacts, attaches `Collection.recon`, and adds a "Pre-auth findings and detected vulnerabilities" section to `report.md` and `report.html`. Password authentication and all existing commands remain unchanged.
+- New config keys: `recon`, `recon_users`, `recon_domain`, `recon_nmap_profile`, `recon_nmap_timeout`, `recon_nmap_args`, `recon_nameserver`, `recon_timeout`, `recon_skip`, `target`.
+- New documentation `docs/recon.md`; updates to README, usage, architecture, setup, authorized-use, and example config.
+- Tests: 169 offline tests (134 previous plus 35 for recon), including nmap XML parsing, DNS SRV, port/anonymous LDAP/SMB/Kerberos checks, findings rules, renderers, and CLI/collect integration.
+
 ## 1.1.0 - 2026-12-28
 
 adPEAS integration (optional, Windows only):

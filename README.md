@@ -4,6 +4,8 @@ ActiveHunt is a command line tool for Active Directory assessments. It enumerate
 
 It is built on [Impacket](https://github.com/fortra/impacket) and writes the v5 JSON format used by the legacy BloodHound.py collector, so the zip imports into BloodHound 4.2/4.3 without conversion. On Windows it can also run [adPEAS](https://github.com/61106960/adPEAS) and fold its assessment into the same reports. adPEAS is a separate project with its own license; ActiveHunt does not bundle it.
 
+Before any credentials are involved, `activehunt recon` enumerates an IP or DNS name with optional [nmap](https://nmap.org/) scanning and built-in unauthenticated checks (DNS SRV, port probes, anonymous LDAP, SMB null session, Kerberos AS-REQ), and reports exposed services, vulnerabilities, and misconfigurations.
+
 > Use ActiveHunt only on domains you own or have written permission to test. See [docs/authorized-use.md](docs/authorized-use.md) for what that means on the wire and how to handle the output.
 
 ## What one run produces
@@ -17,6 +19,12 @@ out/
 ├── findings.json                # findings, stats, and paths as JSON
 ├── report.md                    # Markdown report
 ├── report.html                  # self-contained HTML report with SVG path diagrams
+├── recon/                       # only with collect --recon or `activehunt recon`
+│   ├── recon.html               # pre-auth findings and detected vulnerabilities
+│   ├── recon.md
+│   ├── recon.json
+│   ├── nmap.xml                 # when nmap ran
+│   └── hashes/asrep.txt         # AS-REP roastable hashes, when found
 ├── adpeas/                      # only with --adpeas or `activehunt adpeas run`
 │   ├── adpeas_report.html       # adPEAS's own interactive report
 │   ├── adpeas_report.json       # adPEAS JSON export (CacheVersion 1)
@@ -40,6 +48,7 @@ An example report generated from the synthetic lab fixture in the test suite is 
 
 ## What it does
 
+- Runs optional **pre-auth (no-credentials) enumeration** from an IP or DNS name: TCP port probes, nmap with NSE scripts, DNS SRV discovery, anonymous LDAP RootDSE and object queries, SMB null session and Guest checks, plus Kerberos AS-REQ user/AS-REP probing. Findings, vulnerabilities, and misconfigurations are printed and written to `recon.html`, `recon.md`, and `recon.json`.
 - Enumerates users, groups, computers, OUs, GPOs, containers, and the domain object with paged LDAP searches.
 - Parses `nTSecurityDescriptor` and translates allow ACEs into BloodHound-style rights: `GenericAll`, `GenericWrite`, `WriteDacl`, `WriteOwner`, `Owns`, `ForceChangePassword`, `AddMember`, `AddSelf`, `AllExtendedRights`, `ReadLAPSPassword`, `AddKeyCredentialLink`, and the `GetChanges`/`GetChangesAll`/`GetChangesInFilteredSet` replication rights.
 - Resolves group membership, including nested groups, `memberOf`, and primary groups (`primaryGroupID`).
@@ -59,6 +68,7 @@ What it deliberately leaves out: exploitation, remote command execution, secret 
 - Network access to a domain controller: TCP 389 for LDAP (636 for LDAPS), TCP 88 for Kerberos, and TCP 445 for `--sessions` / `--local-admins`
 - For Kerberos authentication, use the DNS domain name (`corp.local`), not the NetBIOS name
 - Optional adPEAS integration: a Windows 10/11 or Server 2016+ host with Windows PowerShell 5.1, and a pinned adPEAS copy you fetch yourself. adPEAS is source-available; paid engagements and other commercial use need a commercial license from Sekurity GmbH ([docs/adpeas.md](docs/adpeas.md))
+- Optional [nmap](https://nmap.org/) on `PATH` for version detection and NSE vulnerability scripts during `recon`; the built-in pre-auth checks work without it
 
 ## Install
 
@@ -90,11 +100,22 @@ Check the environment and reachability first:
 activehunt doctor --dc dc01.corp.local
 ```
 
+Start with unauthenticated (pre-auth) enumeration from an IP address or DNS name. No credentials are needed:
+
+```bash
+activehunt recon --target 10.0.0.10
+activehunt recon --target dc01.corp.local --domain corp.local --users usernames.txt -o recon-out
+```
+
+This prints a severity-ordered findings table and writes `recon.html`, `recon.md`, `recon.json`, optional `nmap.xml`, and `hashes/asrep.txt`. Add `--nmap-profile off` to skip nmap, or `--skip kerberos` to avoid AS-REQ probes. See [docs/recon.md](docs/recon.md).
+
 Collect LDAP data and ACLs and build the reports. `--ask-password` prompts instead of putting the password in shell history:
 
 ```bash
 activehunt collect --dc dc01.corp.local -d corp.local -u alice --ask-password -o out
 ```
+
+Add `--recon` to include the pre-auth findings in the same report, or `--adpeas` on Windows for adPEAS findings.
 
 Open `out/report.html` in a browser. It lists the shortest paths to high-value targets first, then Kerberoastable and AS-REP roastable accounts, unconstrained delegation, RBCD, DCSync rights, ACL counts, collection notes, and recommendations.
 
@@ -182,6 +203,7 @@ The full key list is in [docs/usage.md](docs/usage.md#configuration-file). Keep 
 - **Hashes are sensitive.** `hashes/*.txt` and `report.*` contain ticket material and domain details. Store them like any other assessment evidence.
 - **Antivirus may quarantine Impacket files.** Some endpoint products flag individual Impacket modules as false positives. [docs/setup.md](docs/setup.md#antivirus-and-impacket) has the details and workarounds.
 - **adPEAS is optional and separately licensed.** It runs only on Windows with PowerShell 5.1. ActiveHunt fetches it from upstream on request, never bundles it, and calls only its assessment function. Commercial use of adPEAS needs a commercial license from Sekurity GmbH; `adpeas fetch` requires `--accept-license`.
+- **nmap is optional.** If it is not installed, `recon` records a note and runs its built-in TCP, DNS, LDAP, SMB, and Kerberos checks anyway. Pre-auth AS-REQ probes generate 4768 events on domain controllers; use `--skip kerberos` for a quieter scan.
 
 ## Development
 
@@ -196,6 +218,7 @@ The test suite is fully offline. It uses a synthetic domain fixture and a fake L
 
 - [docs/setup.md](docs/setup.md): installation, credentials, network prerequisites, troubleshooting
 - [docs/usage.md](docs/usage.md): every command and option, config keys, output files, workflows
+- [docs/recon.md](docs/recon.md): unauthenticated pre-auth enumeration, nmap integration, findings and output
 - [docs/adpeas.md](docs/adpeas.md): adPEAS integration, license terms, fetch and run options, output mapping
 - [docs/architecture.md](docs/architecture.md): modules, data flow, ACL mapping, graph rules, BloodHound schema
 - [docs/authorized-use.md](docs/authorized-use.md): authorization, what runs on the wire, handling evidence
@@ -206,4 +229,4 @@ MIT. See [LICENSE](LICENSE).
 
 ## Credits
 
-Impacket by Fortra and contributors does the LDAP, Kerberos, SMB, and RPC work. The BloodHound JSON layout follows the collector format maintained by the BloodHound.py project, and the ACL right names follow BloodHound's graph model. adPEAS by Alexander Sturz (Sekurity GmbH) is an optional external integration; it is not bundled and remains under its own source-available license.
+Impacket by Fortra and contributors does the LDAP, Kerberos, SMB, and RPC work. The BloodHound JSON layout follows the collector format maintained by the BloodHound.py project, and the ACL right names follow BloodHound's graph model. adPEAS by Alexander Sturz (Sekurity GmbH) is an optional external integration; it is not bundled and remains under its own source-available license. nmap by the Nmap Project is an optional external scanner invoked when installed.

@@ -56,6 +56,7 @@ class Findings:
     acl_rights: dict[str, int] = field(default_factory=dict)
     paths: list[dict[str, Any]] = field(default_factory=list)
     adpeas: dict[str, Any] = field(default_factory=dict)
+    recon: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -244,6 +245,13 @@ def analyze(
             notes.append(
                 f"The adPEAS scan did not complete (completed modules: {completed}); its findings are partial."
             )
+
+    if collection.recon is not None:
+        recon_stats = collection.recon.stats or {}
+        findings.recon = collection.recon.to_dict()
+        findings.stats["recon_findings"] = int(recon_stats.get("total", len(collection.recon.findings)))
+        findings.stats["recon_vulnerabilities"] = int(recon_stats.get("vulnerabilities", 0))
+        findings.stats["recon_misconfigurations"] = int(recon_stats.get("misconfigurations", 0))
 
     # Collection caveats that affect how paths should be read
     options = collection.options or {}

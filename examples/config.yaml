@@ -57,3 +57,14 @@ debug: false
 # adpeas_include_privileged: false
 # adpeas_inactive_days: 90
 # tools_dir: "C:\\Users\\you\\.activehunt\\tools\\adPEAS"
+
+# Optional unauthenticated (pre-auth) recon (no credentials required)
+# recon: true
+# target: "10.0.0.10"
+# recon_users: "C:\\tools\\users.txt"
+# recon_domain: corp.local
+# recon_nmap_profile: "quick"      # quote "off" so YAML keeps it as a string
+# recon_nmap_timeout: 300
+# recon_nameserver: 10.0.0.10
+# recon_timeout: 5
+# recon_skip: smb,kerberos

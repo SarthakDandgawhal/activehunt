@@ -32,6 +32,13 @@ from .kerberos import roast, write_hash_files
 from .ldap_client import LDAPClient
 from .logging_setup import setup_logging
 from .models import Collection
+from .recon import (
+    NMAP_PROFILES,
+    RECON_STEPS,
+    print_recon_summary,
+    run_recon,
+    write_recon_outputs,
+)
 from .report import print_console_summary, render_markdown
 from .report_html import render_html
 from .sessions import enumerate_remote
@@ -104,6 +111,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--adpeas-exclude-modules", help="comma-separated adPEAS modules to skip (default: Shares,Bloodhound)")
     p.add_argument("--adpeas-scan-timeout", type=int, help="adPEAS run timeout in seconds (default: 3600)")
     p.add_argument("--tools-dir", help="directory for fetched adPEAS copies (default: ~/.activehunt/tools/adPEAS)")
+    p.add_argument("--recon", action="store_true", default=None, help="run unauthenticated pre-auth enumeration before authenticated collection")
+    p.add_argument("--recon-users", metavar="PATH", help="username file or comma-separated list for pre-auth Kerberos probing")
+    p.add_argument("--recon-domain", help="domain hint for pre-auth DNS/Kerberos checks")
+    p.add_argument("--recon-nmap-profile", choices=list(NMAP_PROFILES), default=None, help="nmap profile for pre-auth recon (default: default)")
+    p.add_argument("--recon-nmap-timeout", type=int, help="nmap timeout in seconds (default: 600)")
+    p.add_argument("--recon-nmap-args", help="extra nmap arguments (quoted, no shell)")
+    p.add_argument("--recon-nameserver", help="DNS server for pre-auth SRV queries")
+    p.add_argument("--recon-timeout", type=int, help="per-probe timeout in seconds (default: 5)")
+    p.add_argument("--recon-skip", help="comma-separated recon step(s) to skip: " + ",".join(RECON_STEPS))
 
     # enum
     p = sub.add_parser("enum", help="enumerate LDAP objects and ACLs only (no BloodHound export, no remote hosts)")
@@ -175,6 +191,21 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--scan-timeout", type=int, help="adPEAS run timeout in seconds (default: 3600)")
     pr.add_argument("--merge-collection", metavar="PATH", help="attach the adPEAS report to a saved collection and regenerate its reports")
 
+    # recon (unauthenticated / pre-auth)
+    p = sub.add_parser("recon", help="unauthenticated (pre-auth) AD enumeration and nmap scan from an IP or DNS name")
+    p.add_argument("--target", help="IP address or DNS name to enumerate")
+    p.add_argument("-d", "--domain", help="domain hint for DNS SRV and Kerberos checks")
+    p.add_argument("--users", metavar="PATH", help="username file (one per line) or comma-separated list for Kerberos probing")
+    p.add_argument("--nmap-profile", choices=list(NMAP_PROFILES), default=None, help="nmap profile (default: default; use off to skip nmap)")
+    p.add_argument("--nmap-timeout", type=int, help="nmap timeout in seconds (default: 600)")
+    p.add_argument("--nmap-args", help="extra nmap arguments (quoted, no shell)")
+    p.add_argument("--nmap-bin", metavar="PATH", help="explicit path to the nmap executable")
+    p.add_argument("--nameserver", help="DNS server for SRV queries (comma-separated)")
+    p.add_argument("--timeout", type=int, help="per-probe timeout in seconds (default: 5)")
+    p.add_argument("--skip", help="comma-separated step(s) to skip: " + ",".join(RECON_STEPS))
+    p.add_argument("-o", "--output-dir", help="output directory (default: activehunt-out/recon)")
+    add_common_arguments(p)
+
     return parser
 
 
@@ -228,6 +259,29 @@ def cmd_collect(args: argparse.Namespace, cfg: dict[str, Any], console: Console)
         delay=float(resolve_option(args, cfg, "delay", 0.0) or 0.0),
     )
     out_dir = _output_dir(args, cfg)
+    recon_enabled = resolve_bool(args, cfg, "recon", False)
+    collection_recon = None
+    recon_dir = out_dir / "recon"
+    if recon_enabled:
+        console.step(f"Running unauthenticated (pre-auth) enumeration against {auth.dc}")
+        collection_recon = run_recon(
+            auth.dc,
+            usernames=load_recon_users(getattr(args, "recon_users", None), cfg),
+            fallback_domain=str(resolve_option(args, cfg, "recon_domain", None) or auth.domain),
+            nmap_profile=resolve_option(args, cfg, "recon_nmap_profile", "default") or "default",
+            nmap_timeout=int(resolve_option(args, cfg, "recon_nmap_timeout", 600) or 600),
+            nmap_args=resolve_option(args, cfg, "recon_nmap_args", "") or "",
+            nameserver=resolve_option(args, cfg, "recon_nameserver", None),
+            timeout=int(resolve_option(args, cfg, "recon_timeout", 5) or 5),
+            skip=parse_csv(resolve_option(args, cfg, "recon_skip", None)),
+            xml_path=recon_dir / "nmap.xml",
+            progress=console.detail,
+        )
+        recon_dir.mkdir(parents=True, exist_ok=True)
+        _mark_nmap_artifact(collection_recon, recon_dir)
+        write_recon_outputs(collection_recon, recon_dir)
+        print_recon_summary(console, collection_recon)
+
     max_paths = _max_paths(args, cfg)
     starts = parse_csv(resolve_option(args, cfg, "start", None))
     targets = parse_csv(resolve_option(args, cfg, "targets", None))
@@ -309,6 +363,9 @@ def cmd_collect(args: argparse.Namespace, cfg: dict[str, Any], console: Console)
     _stamp_collection(collection, auth, options)
     if adpeas_enabled:
         collection.options["adpeas"] = True
+    if recon_enabled and collection_recon is not None:
+        collection.recon = collection_recon
+        collection.options["recon"] = True
     collection_path = save_collection(collection, out_dir)
     console.success(f"Saved collection for {len(collection.users)} users / {len(collection.groups)} groups / {len(collection.computers)} computers")
 
@@ -331,6 +388,8 @@ def cmd_collect(args: argparse.Namespace, cfg: dict[str, Any], console: Console)
     }
     if collection.adpeas is not None:
         outputs["adPEAS report"] = str(out_dir / "adpeas" / collection.adpeas.artifacts.get("html", "adpeas_report.html"))
+    if collection_recon is not None:
+        outputs["Pre-auth report"] = str(recon_dir / "recon.html")
     print_console_summary(console, collection, analysis.findings, outputs)
     if collection.errors:
         console.warn(f"{len(collection.errors)} non-fatal collection error(s) recorded; see collection.json")
@@ -491,15 +550,41 @@ def cmd_adpeas_fetch(args: argparse.Namespace, cfg: dict[str, Any], console: Con
     return 0
 
 
-def _adpeas_setting(args: argparse.Namespace, cfg: dict[str, Any], dest: str, config_key: str, default: Any = None) -> Any:
+def _setting(args: argparse.Namespace, cfg: dict[str, Any], dest: str, config_key: str, default: Any = None) -> Any:
     value = getattr(args, dest, None)
     if value is None:
         value = cfg.get(config_key, default)
     return value
 
 
+def _mark_nmap_artifact(result: Any, out_dir: Path) -> None:
+    if (out_dir / "nmap.xml").is_file():
+        result.artifacts["nmap"] = "nmap.xml"
+
+
+def load_recon_users(value: Any, cfg: dict[str, Any]) -> list[str] | None:
+    """Read a username file or comma-separated username list for recon."""
+    raw = value if value is not None else cfg.get("recon_users")
+    if raw is None:
+        return None
+    if isinstance(raw, list):
+        return [str(item).strip() for item in raw if str(item).strip()] or None
+    text = str(raw).strip()
+    if not text:
+        return None
+    path = Path(text).expanduser()
+    if path.is_file():
+        users = [
+            line.strip()
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        return users or None
+    return parse_csv(text) or None
+
+
 def cmd_adpeas_run(args: argparse.Namespace, cfg: dict[str, Any], console: Console) -> int:
-    windows_auth = bool(_adpeas_setting(args, cfg, "windows_auth", "adpeas_windows_auth", False))
+    windows_auth = bool(_setting(args, cfg, "windows_auth", "adpeas_windows_auth", False))
     if windows_auth:
         domain = str(resolve_option(args, cfg, "domain", "") or "").strip()
         dc = str(resolve_option(args, cfg, "dc", "") or "").strip()
@@ -513,21 +598,21 @@ def cmd_adpeas_run(args: argparse.Namespace, cfg: dict[str, Any], console: Conso
     else:
         auth = build_auth(args, cfg)
 
-    modules = _adpeas_setting(args, cfg, "modules", "adpeas_modules", None)
-    exclude_modules = _adpeas_setting(args, cfg, "exclude_modules", "adpeas_exclude_modules", None)
+    modules = _setting(args, cfg, "modules", "adpeas_modules", None)
+    exclude_modules = _setting(args, cfg, "exclude_modules", "adpeas_exclude_modules", None)
 
     options, secrets = options_from_auth(
         auth,
         windows_auth=windows_auth,
         modules=modules,
         exclude_modules=exclude_modules,
-        opsec=bool(_adpeas_setting(args, cfg, "opsec", "adpeas_opsec", False)),
-        no_secrets=bool(_adpeas_setting(args, cfg, "no_secrets", "adpeas_no_secrets", False)),
-        include_privileged=bool(_adpeas_setting(args, cfg, "include_privileged", "adpeas_include_privileged", False)),
-        inactive_days=int(_adpeas_setting(args, cfg, "inactive_days", "adpeas_inactive_days", 90) or 90),
+        opsec=bool(_setting(args, cfg, "opsec", "adpeas_opsec", False)),
+        no_secrets=bool(_setting(args, cfg, "no_secrets", "adpeas_no_secrets", False)),
+        include_privileged=bool(_setting(args, cfg, "include_privileged", "adpeas_include_privileged", False)),
+        inactive_days=int(_setting(args, cfg, "inactive_days", "adpeas_inactive_days", 90) or 90),
     )
     script = locate_adpeas(
-        script=_adpeas_setting(args, cfg, "script", "adpeas_script", None),
+        script=_setting(args, cfg, "script", "adpeas_script", None),
         tools_dir=args.tools_dir or cfg.get("tools_dir"),
     )
     if script is None:
@@ -544,7 +629,7 @@ def cmd_adpeas_run(args: argparse.Namespace, cfg: dict[str, Any], console: Conso
         out_dir = base_dir / "adpeas"
     else:
         out_dir = _output_dir(args, cfg) / "adpeas"
-    scan_timeout = int(_adpeas_setting(args, cfg, "scan_timeout", "adpeas_scan_timeout", 3600) or 3600)
+    scan_timeout = int(_setting(args, cfg, "scan_timeout", "adpeas_scan_timeout", 3600) or 3600)
 
     console.step(
         f"Running adPEAS against {options.domain} ({options.auth_mode} auth) on "
@@ -595,6 +680,37 @@ def cmd_adpeas(args: argparse.Namespace, cfg: dict[str, Any], console: Console) 
     return 2
 
 
+def cmd_recon(args: argparse.Namespace, cfg: dict[str, Any], console: Console) -> int:
+    target = resolve_option(args, cfg, "target", None)
+    if not target:
+        raise ConfigurationError("--target IP address or DNS name is required")
+    out_dir = Path(args.output_dir) if args.output_dir else (_output_dir(args, cfg) / "recon")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    result = run_recon(
+        str(target),
+        usernames=load_recon_users(getattr(args, "users", None), cfg),
+        fallback_domain=str(resolve_option(args, cfg, "domain", "") or ""),
+        nmap_profile=_setting(args, cfg, "nmap_profile", "recon_nmap_profile", "default") or "default",
+        nmap_timeout=int(_setting(args, cfg, "nmap_timeout", "recon_nmap_timeout", 600) or 600),
+        nmap_args=_setting(args, cfg, "nmap_args", "recon_nmap_args", "") or "",
+        nameserver=_setting(args, cfg, "nameserver", "recon_nameserver", None),
+        timeout=int(_setting(args, cfg, "timeout", "recon_timeout", 5) or 5),
+        skip=parse_csv(_setting(args, cfg, "skip", "recon_skip", None)),
+        nmap_bin=getattr(args, "nmap_bin", None),
+        xml_path=out_dir / "nmap.xml",
+        progress=console.detail,
+    )
+    _mark_nmap_artifact(result, out_dir)
+    written = write_recon_outputs(result, out_dir)
+    print_recon_summary(console, result)
+    console.heading("Output files")
+    for label, path in written.items():
+        console.line(f"  {label}: {path}")
+    if result.stats.get("critical", 0) or result.stats.get("vulnerabilities", 0):
+        console.warn("Critical findings or vulnerabilities detected; review the findings table above.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -620,6 +736,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_report(args, cfg, console)
         if args.command == "adpeas":
             return cmd_adpeas(args, cfg, console)
+        if args.command == "recon":
+            return cmd_recon(args, cfg, console)
         parser.print_help()
         return 2
     except ActiveHuntError as exc:

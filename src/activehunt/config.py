@@ -48,6 +48,16 @@ CONFIG_KEYS = {
     "adpeas_include_privileged",
     "adpeas_inactive_days",
     "tools_dir",
+    "recon",
+    "recon_users",
+    "recon_domain",
+    "recon_nmap_profile",
+    "recon_nmap_timeout",
+    "recon_nmap_args",
+    "recon_nameserver",
+    "recon_timeout",
+    "recon_skip",
+    "target",
 }
 
 HEX_DIGITS = set("0123456789abcdef")
@@ -231,6 +241,9 @@ def load_config(path: str | Path | None) -> dict[str, Any]:
     unknown = sorted(str(key) for key in data if key not in CONFIG_KEYS)
     if unknown:
         raise ConfigurationError("unknown config option(s): " + ", ".join(unknown))
+    # YAML 1.1 parses unquoted "off" as False; accept that spelling for the profile.
+    if isinstance(data.get("recon_nmap_profile"), bool):
+        data["recon_nmap_profile"] = "off" if not data["recon_nmap_profile"] else "default"
     return data
 
 

@@ -132,6 +132,25 @@ class LDAPClient:
                 else:
                     os.environ["KRB5CCNAME"] = previous
 
+    def connect_anonymous(self) -> None:
+        """Bind with an anonymous simple bind (no credentials), for pre-auth recon."""
+        scheme = "ldaps" if self.auth.ldaps else "ldap"
+        url = f"{scheme}://{self.auth.dc}"
+        try:
+            conn = LDAPConnection(url, "", dstIp=self.auth.dc_ip or None)
+        except Exception as exc:
+            raise AuthenticationError(f"could not connect to LDAP at {url}: {exc}") from exc
+        try:
+            conn.login("", "", "", authenticationChoice="simple")
+        except Exception as exc:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            raise AuthenticationError(f"anonymous LDAP bind rejected by {url}: {exc}") from exc
+        self.conn = conn
+        LOG.debug("Anonymous LDAP bind successful against %s", url)
+
     def close(self) -> None:
         if self.conn is not None:
             try:

@@ -28,6 +28,7 @@ Knowing what the tool sends helps you explain it to a SOC or a change board.
 | Session collection (`--sessions`) | SMB 445, `\srvsvc`, `\wkssvc` | `NetrSessionEnum`, `NetrWkstaUserEnum` | No |
 | Local admins (`--local-admins`) | SMB 445, `\samr` | `SamrGetMembersInAlias` on alias 544 | No |
 | adPEAS (`adpeas run`, `collect --adpeas`) | LDAP, Kerberos, SMB, HTTP/HTTPS | Third-party assessment script run locally on Windows; see below | No |
+| Pre-auth recon (`recon`, `collect --recon`) | TCP probes, optional nmap/NSE, DNS SRV, anonymous LDAP, SMB null/Guest, Kerberos AS-REQ | Unauthenticated service and misconfiguration checks; see below | No |
 
 It does not modify directory objects, change passwords, add members, write ACLs, execute commands on remote hosts, dump credentials from memory, crack hashes, or install anything on a target. `roast` produces crackable material; cracking is left to you and your tooling, within whatever the engagement allows.
 
@@ -44,6 +45,10 @@ What adPEAS does on the wire depends on the modules and flags:
 - With the `Bloodhound` module (not enabled by default), directory collection for BloodHound CE.
 
 ActiveHunt calls only adPEAS's assessment entry point (`Invoke-adPEAS`); it never calls adPEAS's AD-modifying functions. adPEAS output (`adpeas_report.json`, `.html`, `.txt`, and the parsed summary in `collection.json`) can contain recovered secrets such as LAPS passwords, gMSA passwords, or credentials found in scripts unless you pass `--no-secrets`. Treat the `adpeas/` directory as sensitive evidence and include it in your cleanup.
+
+### Unauthenticated recon
+
+`activehunt recon` (or `collect --recon`) sends traffic without credentials: TCP connects to AD ports, optional nmap NSE scripts, DNS SRV queries, anonymous LDAP simple binds, SMB null-session and Guest logons, and one AS-REQ per username for Kerberos user/AS-REP probing. These generate 4768 events on domain controllers, SMB session logs, and possibly IDS alerts for scanning. Use `--nmap-profile off` and `--skip kerberos` (or `--skip smb`) to keep the traffic minimal, and supply `--users` rather than a huge list when enumerating accounts. AS-REQ probes request no service tickets and make no password guesses, so they cannot lock out accounts, but they do reveal valid usernames through KDC error codes. Scan only hosts inside the scope of your engagement.
 
 Events that defenders will see include 4662 (directory service access) when SACL auditing is enabled on objects, 4768 and 4769 for Kerberos requests, and SMB/RPC connections to member hosts when the remote flags are used. That is expected. If a client wants stealth, that is a different tool and a different conversation.
 

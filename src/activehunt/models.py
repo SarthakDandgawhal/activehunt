@@ -213,6 +213,91 @@ class AdPEASReport:
         return cls(highlights=highlights, **kwargs)
 
 
+@dataclass
+class ReconFinding:
+    """One unauthenticated finding, vulnerability, or misconfiguration."""
+
+    id: str = ""
+    title: str = ""
+    severity: str = "Info"  # Critical | High | Medium | Low | Info
+    category: str = "enumerate"  # vulnerability | misconfiguration | enumerate | service
+    target: str = ""
+    detail: str = ""
+    evidence: str = ""
+    recommendation: str = ""
+    cve: str = ""
+    is_vulnerability: bool = False
+
+
+@dataclass
+class PortInfo:
+    port: int = 0
+    protocol: str = "tcp"
+    state: str = "open"  # open | closed | filtered
+    service: str = ""
+    product: str = ""
+    version: str = ""
+    scripts: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "PortInfo":
+        if not isinstance(data, dict):
+            return cls()
+        names = {f.name for f in fields(cls)}
+        kwargs = {key: value for key, value in data.items() if key in names}
+        return cls(**kwargs)
+
+
+@dataclass
+class ReconResult:
+    """Structured result of an unauthenticated (pre-auth) AD enumeration."""
+
+    target: str = ""
+    generated_at: str = ""
+    tool: str = ""
+    resolved_ip: str = ""
+    hostname: str = ""
+    discovered_domain: str = ""
+    discovered_dc: str = ""
+    functional_level: str = ""
+    nmap_available: bool = False
+    nmap_command: str = ""
+    nmap_xml: str = ""
+    ports: list[PortInfo] = field(default_factory=list)
+    srv_records: list[dict[str, Any]] = field(default_factory=list)
+    users_tested: int = 0
+    valid_users: list[str] = field(default_factory=list)
+    roastable_users: list[str] = field(default_factory=list)
+    asrep_hashes: list[str] = field(default_factory=list)
+    findings: list[ReconFinding] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    stats: dict[str, int] = field(default_factory=dict)
+    artifacts: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "ReconResult":
+        if not isinstance(data, dict):
+            return cls()
+        payload = dict(data)
+        findings = [
+            item if isinstance(item, ReconFinding) else _build(ReconFinding, item)
+            for item in payload.pop("findings", []) or []
+        ]
+        ports = [
+            item if isinstance(item, PortInfo) else PortInfo.from_dict(item)
+            for item in payload.pop("ports", []) or []
+        ]
+        names = {f.name for f in fields(cls)}
+        kwargs = {key: value for key, value in payload.items() if key in names}
+        return cls(findings=findings, ports=ports, **kwargs)
+
+
 def _build(cls: type, data: Any) -> Any:
     """Build a dataclass from a dict, ignoring unknown keys."""
     if not isinstance(data, dict):
@@ -248,6 +333,7 @@ class Collection:
     local_admins: list[LocalAdmin] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     adpeas: AdPEASReport | None = None
+    recon: ReconResult | None = None
 
     # -- serialization -------------------------------------------------
     def to_dict(self) -> dict[str, Any]:
@@ -273,6 +359,7 @@ class Collection:
             local_admins=[_build(LocalAdmin, item) for item in data.get("local_admins") or []],
             errors=list(data.get("errors") or []),
             adpeas=AdPEASReport.from_dict(data["adpeas"]) if data.get("adpeas") else None,
+            recon=ReconResult.from_dict(data["recon"]) if data.get("recon") else None,
         )
 
     # -- lookups -------------------------------------------------------

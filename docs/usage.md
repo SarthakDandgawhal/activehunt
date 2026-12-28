@@ -75,6 +75,15 @@ activehunt collect --dc dc01.corp.local -d corp.local -u alice --ask-password -o
 | `--adpeas-modules LIST` / `--adpeas-exclude-modules LIST` | adPEAS module selection (default excludes `Shares,Bloodhound`) |
 | `--adpeas-scan-timeout SECONDS` | adPEAS run timeout, default 3600 |
 | `--tools-dir DIR` | Directory for fetched adPEAS copies |
+| `--recon` | Run unauthenticated pre-auth enumeration before authenticated collection |
+| `--recon-users PATH` | Username file or comma-separated list for Kerberos probing |
+| `--recon-domain DOMAIN` | Domain hint for pre-auth DNS/Kerberos checks |
+| `--recon-nmap-profile {off,quick,default,thorough}` | nmap profile for pre-auth recon (default: default) |
+| `--recon-nmap-timeout SECONDS` | nmap timeout, default 600 |
+| `--recon-nmap-args STRING` | Extra nmap arguments (no shell) |
+| `--recon-nameserver IP` | DNS server for SRV queries |
+| `--recon-timeout SECONDS` | Per-probe timeout, default 5 |
+| `--recon-skip LIST` | Comma-separated pre-auth steps to skip |
 
 `--start` and `--target` accept a SID, sAMAccountName, `DOMAIN\name`, UPN, domain name, OU name, or GPO display name. Without `--start`, the search uses every enabled, non-privileged user. Without `--target`, it uses the high-value nodes described in the README.
 
@@ -180,6 +189,31 @@ Credentials reach adPEAS through environment variables on the child PowerShell p
 
 Artifacts: `adpeas_report.html`, `adpeas_report.json`, `adpeas_report.txt`, `adpeas_console.txt`, `adpeas_stderr.txt`, `run_adpeas.ps1`, and `adpeas_summary.json`.
 
+## recon
+
+Unauthenticated (pre-auth) enumeration from an IP address or DNS name. No credentials are needed, and password-authenticated commands remain unchanged. See [recon.md](recon.md) for the full guide.
+
+```bash
+activehunt recon --target 10.0.0.10
+activehunt recon --target dc01.corp.local --domain corp.local --users usernames.txt -o recon-out
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--target IP-or-DNS` | Required. Target to enumerate |
+| `-d, --domain DOMAIN` | Domain hint for DNS SRV and Kerberos realm |
+| `--users PATH` | Username file (one per line) or comma-separated list for Kerberos probing |
+| `--nmap-profile {off,quick,default,thorough}` | `default` scans the 14 AD ports; `quick` uses nmap's top ports; `thorough` uses top 1000 with OS detection; `off` skips nmap |
+| `--nmap-timeout SECONDS` | nmap timeout, default 600 |
+| `--nmap-args STRING` | Extra nmap arguments (parsed with shlex, no shell) |
+| `--nmap-bin PATH` | Explicit nmap executable path |
+| `--nameserver IP` | DNS server for SRV queries (comma-separated) |
+| `--timeout SECONDS` | Per-probe timeout, default 5 |
+| `--skip LIST` | Comma-separated steps to skip: `nmap,ports,dns,ldap,smb,kerberos` |
+| `-o, --output-dir DIR` | Output directory, default `activehunt-out/recon` |
+
+The command performs TCP port probes, optional nmap with NSE scripts, DNS SRV queries, anonymous LDAP RootDSE and object checks, SMB null session/Guest checks, and Kerberos AS-REQ user/AS-REP probing. It prints a severity-ordered findings table and writes `recon.json`, `recon.md`, `recon.html`, optional `nmap.xml`, and `hashes/asrep.txt`.
+
 ## paths
 
 Offline analysis of a saved collection.
@@ -251,6 +285,16 @@ Pass `--config config.yaml` to any command. Keys use the same names as the long 
 | `adpeas_include_privileged` | bool | collect, adpeas run | Pass `-IncludePrivileged` |
 | `adpeas_inactive_days` | int | collect, adpeas run | Inactive-account threshold |
 | `tools_dir` | string | collect, adpeas fetch/run | Tools directory for fetched adPEAS copies |
+| `recon` | bool | collect | Enable pre-auth recon during `collect` |
+| `recon_users` | string | collect, recon | Username file or comma-separated list |
+| `recon_domain` | string | collect, recon | Domain hint for DNS/Kerberos |
+| `recon_nmap_profile` | string | collect, recon | `off`, `quick`, `default`, or `thorough` (quote `"off"` in YAML) |
+| `recon_nmap_timeout` | int | collect, recon | nmap timeout in seconds |
+| `recon_nmap_args` | string | collect, recon | Extra nmap arguments |
+| `recon_nameserver` | string | collect, recon | DNS server for SRV queries |
+| `recon_timeout` | int | collect, recon | Per-probe timeout in seconds |
+| `recon_skip` | string or list | collect, recon | Steps to skip |
+| `target` | string | recon | Default `--target` |
 | `verbose` | bool | all | Verbose logging |
 | `debug` | bool | all | Debug logging |
 
@@ -314,6 +358,15 @@ activehunt adpeas run -d corp.local --windows-auth --merge-collection out\collec
 
 The merge rewrites `collection.json`, `findings.json`, `report.md`, and `report.html` next to the collection and leaves the BloodHound export untouched. See [adpeas.md](adpeas.md) for module selection, `--no-secrets`, and license terms.
 
+### Pre-auth enumeration before credentials
+
+```bash
+activehunt recon --target 10.0.0.10 --domain corp.local --users usernames.txt
+activehunt collect --dc dc01.corp.local -d corp.local -u alice --ask-password --recon -o out
+```
+
+`recon` runs without credentials and writes `recon.html`, `recon.md`, and `recon.json`. With `collect --recon`, those findings are also attached to `collection.json` and shown in the main reports.
+
 ### Re-running path analysis with a specific foothold
 
 ```bash
@@ -348,6 +401,10 @@ BloodHound CE uses a different collector schema (version 6, local groups as obje
 | `adpeas/adpeas_report.txt` | adPEAS text report |
 | `adpeas/adpeas_console.txt`, `adpeas_stderr.txt` | Console transcript and PowerShell error stream |
 | `adpeas/adpeas_summary.json` | Parsed adPEAS summary written by `adpeas run` |
+| `recon/recon.html` | Pre-auth findings and detected vulnerabilities |
+| `recon/recon.md`, `recon/recon.json` | Markdown and structured pre-auth results |
+| `recon/nmap.xml` | Raw nmap XML when nmap ran |
+| `recon/hashes/asrep.txt` | AS-REP roastable hashes, when found |
 | `hashes/kerberoast.txt` | Hashcat-format TGS hashes |
 | `hashes/asrep.txt` | Hashcat-format AS-REP hashes |
 | `hashes/roast_results.json` | Per-request status, errors, encryption types |
@@ -359,5 +416,6 @@ Passwords, hashes, AES keys, and ccache paths are never written to any output fi
 - **Summary cards** count enabled users, computers, Kerberoastable accounts, AS-REP accounts, attack paths, and ACL entries. Cards turn red when a privileged account is roastable.
 - **Attack paths** are ordered by hop count. Each start appears once with its shortest path to the nearest high-value target. The arrow label is the edge name from the table in the README.
 - **adPEAS assessment** (when adPEAS ran) shows the module table with Finding/Hint/Note/Secure/Standard counts and the first 25 Finding and Hint rows. The complete list is in `adpeas/adpeas_report.html` and `adpeas/adpeas_report.json`.
+- **Pre-auth findings and detected vulnerabilities** (when recon ran) lists severity-ordered findings from unauthenticated enumeration, with CVE/MS identifiers, evidence, recommendations, and AS-REP roastable accounts. Full details are in `recon/recon.html`.
 - **Collection notes** state which data was not collected in this run (sessions, local admins, ACLs) and what that hides. Read them before concluding a path is absent.
 - **Recommendations** are generated from the findings: privileged roastable accounts first, then pre-authentication, delegation, DCSync, RBCD, path-breaking, LAPS, and logging.

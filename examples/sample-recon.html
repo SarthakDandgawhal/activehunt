@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ActiveHunt pre-auth enumeration - 10.0.0.10</title>
+<style>
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #f1f5f9; color: #1e293b; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 14px; line-height: 1.55; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 20px 44px; }
+header.hero { background: #0f172a; color: #e2e8f0; padding: 34px 0 28px; margin-bottom: 22px; border-bottom: 4px solid #f59e0b; }
+header.hero .wrap { padding-bottom: 0; }
+header.hero h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: -0.01em; color: #ffffff; }
+header.hero p.sub { margin: 0 0 18px; color: #94a3b8; font-size: 14px; }
+.meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 6px 24px; margin: 0; }
+.meta div { display: flex; gap: 8px; font-size: 12.5px; }
+.meta dt { color: #94a3b8; min-width: 124px; }
+.meta dd { margin: 0; color: #e2e8f0; word-break: break-word; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 0 0 20px; }
+.card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 16px; }
+.card .num { font-size: 26px; font-weight: 700; color: #0f172a; line-height: 1.1; }
+.card .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: #64748b; margin-top: 4px; }
+.card .hint { font-size: 12px; color: #64748b; margin-top: 2px; }
+.card.alert .num { color: #b91c1c; }
+section.panel { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 20px 22px; margin: 0 0 18px; }
+section.panel h2 { margin: 0 0 4px; font-size: 17px; color: #0f172a; }
+section.panel h3 { margin: 18px 0 8px; font-size: 14px; color: #334155; }
+section.panel p.lede { margin: 0 0 12px; color: #64748b; font-size: 13px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #64748b; padding: 8px 10px; border-bottom: 2px solid #e2e8f0; }
+td { padding: 8px 10px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; background: #f1f5f9; padding: 1px 5px; border-radius: 4px; }
+.badge { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.badge-red { background: #fee2e2; color: #991b1b; }
+.badge-amber { background: #fef3c7; color: #92400e; }
+.badge-purple { background: #ede9fe; color: #5b21b6; }
+.badge-blue { background: #dbeafe; color: #1e40af; }
+.badge-gray { background: #f1f5f9; color: #475569; }
+.badge-green { background: #dcfce7; color: #166534; }
+.path-card { border: 1px solid #e2e8f0; border-radius: 10px; margin: 12px 0; overflow: hidden; }
+.path-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
+.path-index { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: #b45309; }
+.path-title { font-weight: 600; color: #0f172a; font-size: 13.5px; }
+.path-len { margin-left: auto; font-size: 12px; color: #64748b; }
+.path-scroll { overflow-x: auto; padding: 10px 12px 6px; background: #ffffff; }
+svg.path-svg { display: block; max-width: none; }
+details { border-top: 1px solid #f1f5f9; padding: 8px 14px; font-size: 12.5px; }
+details summary { cursor: pointer; color: #475569; }
+ol.steps { margin: 8px 0 4px; padding-left: 22px; }
+ol.steps li { margin: 2px 0; }
+ol.steps .edge { font-weight: 600; color: #b45309; font-size: 12px; }
+p.empty { color: #64748b; font-size: 13px; margin: 4px 0 0; }
+ul.notes { margin: 6px 0 0; padding-left: 20px; }
+ul.notes li { margin: 4px 0; font-size: 13px; }
+ol.recs { margin: 6px 0 0; padding-left: 20px; }
+ol.recs li { margin: 6px 0; }
+footer { color: #64748b; font-size: 12px; margin-top: 22px; text-align: center; }
+.path-card, tr { break-inside: avoid; }
+@media print {
+  body { background: #ffffff; }
+  section.panel, .card { border-color: #cbd5e1; }
+  header.hero { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .path-scroll { overflow: visible; }
+}
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <h1>Pre-auth AD enumeration report</h1>
+    <p class="sub">10.0.0.10 &middot; generated 2026-12-28T12:00:00Z</p>
+    <dl class="meta"><div><dt>Target</dt><dd>10.0.0.10</dd></div><div><dt>Resolved IP</dt><dd>10.0.0.10</dd></div><div><dt>Hostname</dt><dd>dc01.corp.local</dd></div><div><dt>Discovered domain</dt><dd>corp.local</dd></div><div><dt>Discovered DC</dt><dd>dc01.corp.local</dd></div><div><dt>Generated</dt><dd>2026-12-28T12:00:00Z</dd></div><div><dt>nmap</dt><dd>available</dd></div></dl>
+  </div>
+</header>
+<main class="wrap">
+<div class="cards"><div class="card alert"><div class="num">2</div><div class="label">Critical</div></div><div class="card alert"><div class="num">1</div><div class="label">High</div></div><div class="card"><div class="num">1</div><div class="label">Medium</div></div><div class="card"><div class="num">0</div><div class="label">Low</div></div><div class="card"><div class="num">1</div><div class="label">Info</div></div><div class="card alert"><div class="num">2</div><div class="label">Vulnerabilities</div></div></div>
+<section class="panel"><h2>AS-REP roastable accounts</h2><p class="lede">These accounts return an encrypted AS-REP without pre-authentication. Hashcat-format hashes are saved in <code>hashes/asrep.txt</code>.</p><ul class="notes"><li><code>svc_backup</code></li></ul></section>
+<section class="panel"><h2>Findings and detected vulnerabilities</h2>
+<p class="lede">Unauthenticated observations ordered by severity. Vulnerabilities and misconfigurations are highlighted below.</p>
+<table><thead><tr><th>Severity</th><th>Category</th><th>Target</th><th>Finding</th><th>Detail</th><th>Recommendation</th></tr></thead><tbody><tr><td><span class="badge badge-red">Critical</span></td><td>misconfiguration</td><td><code>10.0.0.10:389</code></td><td><strong>Unauthenticated LDAP directory enumeration allowed</strong></td><td>Anonymous LDAP searches returned directory objects without credentials.</td><td>Disable anonymous LDAP binds and enforce LDAP signing.</td></tr><tr><td><span class="badge badge-red">Critical</span></td><td>vulnerability</td><td><code>10.0.0.10:445</code></td><td><strong>Vulnerable SMB condition: CVE-2017-0144</strong></td><td>Host is vulnerable to MS17-010 (EternalBlue).</td><td>Patch immediately and restrict SMB exposure.</td></tr><tr><td><span class="badge badge-red">High</span></td><td>vulnerability</td><td><code>CORP.LOCAL</code></td><td><strong>AS-REP roastable account: svc_backup</strong></td><td>&#x27;svc_backup&#x27; has UF_DONT_REQUIRE_PREAUTH.</td><td>Enable Kerberos pre-authentication on svc_backup.</td></tr><tr><td><span class="badge badge-amber">Medium</span></td><td>misconfiguration</td><td><code>10.0.0.10:445</code></td><td><strong>SMB signing is not required</strong></td><td>SMB message signing can be disabled, allowing NTLM relay.</td><td>Enforce SMB signing via GPO.</td></tr><tr><td><span class="badge badge-gray">Info</span></td><td>service</td><td><code>10.0.0.10:389</code></td><td><strong>Open LDAP port 389</strong></td><td>TCP port 389 is open.</td><td>Confirm this service is intended to be reachable.</td></tr></tbody></table>
+</section>
+<section class="panel"><h2>Open ports</h2><table><thead><tr><th>Port</th><th>Service</th><th>Product</th><th>NSE scripts</th></tr></thead><tbody><tr><td>88</td><td>kerberos</td><td></td><td></td></tr><tr><td>389</td><td>ldap</td><td></td><td></td></tr><tr><td>445</td><td>microsoft-ds</td><td>Microsoft Windows Server 2008 R2</td><td></td></tr></tbody></table></section>
+
+<footer>Generated by ActiveHunt 1.2.0. Unauthenticated enumeration only. Use only against systems you are authorized to assess.</footer>
+</main>
+</body>
+</html>

@@ -31,6 +31,9 @@ from activehunt.models import (  # noqa: E402
     Group,
     LocalAdmin,
     OU,
+    PortInfo,
+    ReconFinding,
+    ReconResult,
     Session,
     User,
 )
@@ -447,7 +450,7 @@ def make_collection() -> Collection:
     return Collection(
         version=1,
         generated_at="2026-12-28T12:00:00Z",
-        tool="ActiveHunt 1.1.0",
+        tool="ActiveHunt 1.2.0",
         auth={
             "domain": DOMAIN_NAME,
             "username": "alice",
@@ -1068,3 +1071,132 @@ class FakeLDAPClient:
 
     def close(self):
         self.closed = True
+
+
+# -- synthetic pre-auth recon results ---------------------------------
+NMAP_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun scanner="nmap" args="nmap -Pn -sV 10.0.0.10" start="1766928000" version="7.95">
+  <host starttime="1766928000">
+    <status state="up" reason="user-set"/>
+    <hostnames><hostname name="dc01.corp.local" type="PTR"/></hostnames>
+    <ports>
+      <port protocol="tcp" portid="88">
+        <state state="open" reason="syn-ack"/>
+        <service name="kerberos" product="MIT Kerberos" version="5" method="probed"/>
+      </port>
+      <port protocol="tcp" portid="389">
+        <state state="open" reason="syn-ack"/>
+        <service name="ldap" product="OpenLDAP" method="probed"/>
+        <script id="ldap-rootdse" output="namingContexts: DC=corp,DC=local&#xa;dnsHostName: dc01.corp.local"/>
+      </port>
+      <port protocol="tcp" portid="445">
+        <state state="open" reason="syn-ack"/>
+        <service name="microsoft-ds" product="Microsoft Windows Server 2008 R2" method="probed"/>
+        <script id="smb-os-discovery" output="OS: Windows Server 2008 R2"/>
+        <script id="smb-vuln-ms17-010" output="VULNERABLE: Microsoft SMBv1 Remote Code Execution (CVE-2017-0144)&#xa;State: VULNERABLE"/>
+        <script id="smb-security-mode" output="account_used: guest&#xa;authentication_level: NTLM&#xa;signing: disabled"/>
+        <script id="smb-protocols" output="dialects: NT LM 0.12 (SMBv1) SMBv2 (2.1)"/>
+      </port>
+      <port protocol="tcp" portid="636">
+        <state state="closed" reason="reset"/>
+      </port>
+    </ports>
+    <os><osmatch name="Windows Server 2008 R2 SP1" accuracy="95"/></os>
+  </host>
+</nmaprun>
+"""
+
+
+def make_recon_result() -> ReconResult:
+    """A synthetic pre-auth recon result with vulnerabilities and misconfigurations."""
+    findings = [
+        ReconFinding(
+            id="RECON-001",
+            title="Unauthenticated LDAP directory enumeration allowed",
+            severity="Critical",
+            category="misconfiguration",
+            target="10.0.0.10:389",
+            detail="Anonymous LDAP searches returned directory objects without credentials.",
+            evidence="users=6, groups=7",
+            recommendation="Disable anonymous LDAP binds and enforce LDAP signing.",
+        ),
+        ReconFinding(
+            id="RECON-002",
+            title="Vulnerable SMB condition: CVE-2017-0144",
+            severity="Critical",
+            category="vulnerability",
+            target="10.0.0.10:445",
+            detail="Host is vulnerable to MS17-010 (EternalBlue).",
+            evidence="smb-vuln-ms17-010: VULNERABLE",
+            recommendation="Patch immediately and restrict SMB exposure.",
+            cve="CVE-2017-0144",
+            is_vulnerability=True,
+        ),
+        ReconFinding(
+            id="RECON-003",
+            title="AS-REP roastable account: svc_backup",
+            severity="High",
+            category="vulnerability",
+            target="CORP.LOCAL",
+            detail="'svc_backup' has UF_DONT_REQUIRE_PREAUTH.",
+            evidence="Hashcat-format hash saved to hashes/asrep.txt",
+            recommendation="Enable Kerberos pre-authentication on svc_backup.",
+            is_vulnerability=True,
+        ),
+        ReconFinding(
+            id="RECON-004",
+            title="SMB signing is not required",
+            severity="Medium",
+            category="misconfiguration",
+            target="10.0.0.10:445",
+            detail="SMB message signing can be disabled, allowing NTLM relay.",
+            recommendation="Enforce SMB signing via GPO.",
+        ),
+        ReconFinding(
+            id="RECON-005",
+            title="Open LDAP port 389",
+            severity="Info",
+            category="service",
+            target="10.0.0.10:389",
+            detail="TCP port 389 is open.",
+            recommendation="Confirm this service is intended to be reachable.",
+        ),
+    ]
+    return ReconResult(
+        target="10.0.0.10",
+        generated_at="2026-12-28T12:00:00Z",
+        tool="ActiveHunt 1.2.0",
+        resolved_ip="10.0.0.10",
+        hostname="dc01.corp.local",
+        discovered_domain="corp.local",
+        discovered_dc="dc01.corp.local",
+        functional_level="7",
+        nmap_available=True,
+        nmap_command="nmap -Pn -sV 10.0.0.10",
+        nmap_xml="nmap.xml",
+        ports=[
+            PortInfo(port=88, service="kerberos", state="open"),
+            PortInfo(port=389, service="ldap", state="open"),
+            PortInfo(port=445, service="microsoft-ds", state="open", product="Microsoft Windows Server 2008 R2"),
+        ],
+        srv_records=[
+            {"query": "_ldap._tcp.dc._msdcs.corp.local", "type": "SRV", "target": "dc01.corp.local", "port": 389}
+        ],
+        users_tested=3,
+        valid_users=["svc_backup", "svc_sql"],
+        roastable_users=["svc_backup"],
+        asrep_hashes=["$krb5asrep$23$svc_backup@CORP.LOCAL:aabb$ccdd"],
+        findings=findings,
+        errors=[],
+        stats={
+            "critical": 2,
+            "high": 1,
+            "medium": 1,
+            "low": 0,
+            "info": 1,
+            "total": 5,
+            "vulnerabilities": 2,
+            "misconfigurations": 2,
+        },
+        artifacts={"json": "recon.json", "markdown": "recon.md", "html": "recon.html", "asrep": "hashes/asrep.txt"},
+    )

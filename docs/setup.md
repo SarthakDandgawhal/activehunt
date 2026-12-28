@@ -110,6 +110,10 @@ Remote collection is different:
 
 ActiveHunt does not need Domain Admin. A dedicated assessment account with local admin on the hosts you are scoped to test gives the most complete session and local admin data.
 
+## Pre-auth recon and nmap
+
+`activehunt recon --target <ip-or-dns>` needs no credentials and works with the installed Python dependencies alone. Install [nmap](https://nmap.org/download.html) on `PATH` if you want service/version detection and NSE vulnerability scripts (`smb-vuln-ms17-010`, SMB signing, SMBv1, LDAP RootDSE, TLS cert checks). Without nmap, ActiveHunt records a note and still runs its built-in TCP, DNS SRV, anonymous LDAP, SMB null session, and Kerberos AS-REQ checks. Verify nmap with `nmap --version` or `--nmap-bin PATH`. Details and authorization notes are in [recon.md](recon.md).
+
 ## adPEAS (optional)
 
 adPEAS is an optional Windows-only integration that adds ADCS, GPO, credential exposure, and other checks to ActiveHunt's reports. It is not bundled: adPEAS is source-available under its own license (free for internal assessments of your own organization, education, and non-commercial research; paid engagements and other commercial use need a commercial license from Sekurity GmbH).

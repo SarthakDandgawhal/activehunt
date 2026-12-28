@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from activehunt.cli import main
+from activehunt.cli import load_recon_users, main
 from activehunt.errors import DependencyError
 from activehunt.kerberos import RoastResult
 from activehunt.storage import load_collection, save_collection
@@ -12,6 +12,7 @@ from conftest import (
     FakeLDAPClient,
     make_adpeas_report,
     make_collection,
+    make_recon_result,
 )
 
 
@@ -23,13 +24,13 @@ def test_version_and_help(capsys):
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "ActiveHunt 1.1.0" in capsys.readouterr().out
+    assert "ActiveHunt 1.2.0" in capsys.readouterr().out
 
     with pytest.raises(SystemExit) as excinfo:
         main(["--help"])
     assert excinfo.value.code == 0
     help_text = capsys.readouterr().out
-    for command in ("collect", "enum", "roast", "paths", "report", "doctor", "adpeas"):
+    for command in ("collect", "enum", "roast", "paths", "report", "doctor", "adpeas", "recon"):
         assert command in help_text
 
 
@@ -78,7 +79,7 @@ def test_collect_offline_end_to_end(tmp_path, monkeypatch, capsys):
     assert collection.domain.sid == DOMAIN_SID
     assert collection.auth["username"] == "alice"
     assert collection.options["sessions"] is False
-    assert collection.tool == "ActiveHunt 1.1.0"
+    assert collection.tool == "ActiveHunt 1.2.0"
     assert "secret" not in json.dumps(collection.auth)
     assert "secret" not in (out_dir / "collection.json").read_text(encoding="utf-8")
 
@@ -573,3 +574,121 @@ def test_adpeas_run_uses_config_settings(tmp_path, monkeypatch, capsys):
     assert calls["options"].opsec is True and calls["options"].no_secrets is True
     assert calls["scan_timeout"] == 300
     assert "adPEAS summary" in capsys.readouterr().out
+
+
+# -- unauthenticated recon --------------------------------------------
+def test_load_recon_users_helpers(tmp_path):
+    assert load_recon_users(None, {}) is None
+    assert load_recon_users("alice, svc_sql", {}) == ["alice", "svc_sql"]
+    assert load_recon_users(None, {"recon_users": "a,b"}) == ["a", "b"]
+    assert load_recon_users(["a", "", "b"], {}) == ["a", "b"]
+
+    user_file = tmp_path / "users.txt"
+    user_file.write_text("# comment\nalice\n\nsvc_sql\n", encoding="utf-8")
+    assert load_recon_users(str(user_file), {}) == ["alice", "svc_sql"]
+
+
+def test_recon_cli_requires_target(capsys):
+    rc = main(["recon"])
+    assert rc == 1
+    assert "--target" in capsys.readouterr().err
+
+
+def test_recon_cli_offline_without_credentials(tmp_path, monkeypatch, capsys):
+    calls = {}
+
+    def fake_recon(target, **kwargs):
+        calls["target"] = target
+        calls["kwargs"] = kwargs
+        return make_recon_result()
+
+    monkeypatch.setattr("activehunt.cli.run_recon", fake_recon)
+    out_dir = tmp_path / "recon-out"
+    rc = main(["recon", "--target", "10.0.0.10", "--nmap-profile", "quick", "-o", str(out_dir)])
+    assert rc == 0
+    assert calls["target"] == "10.0.0.10"
+    assert calls["kwargs"]["nmap_profile"] == "quick"
+    assert calls["kwargs"]["xml_path"] == out_dir / "nmap.xml"
+    assert (out_dir / "recon.json").is_file()
+    assert (out_dir / "recon.md").is_file()
+    assert (out_dir / "recon.html").is_file()
+    assert (out_dir / "hashes" / "asrep.txt").is_file()
+    stdout = capsys.readouterr().out
+    assert "Pre-auth enumeration findings" in stdout
+    assert "2 vulnerability/vulnerabilities" in stdout
+    assert "AS-REP roastable accounts: svc_backup" in stdout
+    assert "Critical findings or vulnerabilities detected" in stdout
+
+
+def test_recon_cli_users_domain_and_config(tmp_path, monkeypatch, capsys):
+    user_file = tmp_path / "users.txt"
+    user_file.write_text("alice\nsvc_sql\n", encoding="utf-8")
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "domain: corp.local\nrecon_nmap_profile: 'off'\nrecon_nameserver: 10.0.0.10\nrecon_skip: smb,kerberos\n",
+        encoding="utf-8",
+    )
+    calls = {}
+
+    def fake_recon(target, **kwargs):
+        calls.update(kwargs)
+        return make_recon_result()
+
+    monkeypatch.setattr("activehunt.cli.run_recon", fake_recon)
+    rc = main(
+        [
+            "recon",
+            "--target",
+            "dc01.corp.local",
+            "--users",
+            str(user_file),
+            "--config",
+            str(config),
+            "-o",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert rc == 0
+    assert calls["usernames"] == ["alice", "svc_sql"]
+    assert calls["fallback_domain"] == "corp.local"
+    assert calls["nmap_profile"] == "off"
+    assert calls["nameserver"] == "10.0.0.10"
+    assert calls["skip"] == ["smb", "kerberos"]
+
+
+def test_collect_with_recon_offline(tmp_path, monkeypatch, capsys):
+    fake = FakeLDAPClient()
+    monkeypatch.setattr("activehunt.cli.LDAPClient", lambda auth: fake)
+    calls = {}
+
+    def fake_recon(target, **kwargs):
+        calls["target"] = target
+        calls.update(kwargs)
+        return make_recon_result()
+
+    monkeypatch.setattr("activehunt.cli.run_recon", fake_recon)
+    out_dir = tmp_path / "out-recon"
+    rc = main(["collect", *base_auth_args(), "--recon", "--recon-nmap-profile", "off", "-o", str(out_dir)])
+    assert rc == 0
+    assert calls["target"] == "dc01.corp.local"
+    assert calls["nmap_profile"] == "off"
+    collection = load_collection(out_dir)
+    assert collection.recon is not None
+    assert collection.recon.stats["vulnerabilities"] == 2
+    assert collection.options["recon"] is True
+    findings = json.loads((out_dir / "findings.json").read_text(encoding="utf-8"))
+    assert findings["stats"]["recon_findings"] == 5
+    assert findings["stats"]["recon_vulnerabilities"] == 2
+    assert findings["stats"]["recon_misconfigurations"] == 2
+    assert findings["recon"]["discovered_domain"] == "corp.local"
+    markdown = (out_dir / "report.md").read_text(encoding="utf-8")
+    html = (out_dir / "report.html").read_text(encoding="utf-8")
+    assert "## Pre-auth findings and detected vulnerabilities" in markdown
+    assert "CVE-2017-0144" in markdown
+    assert "Pre-auth findings and detected vulnerabilities" in html
+    assert "CVE-2017-0144" in html
+    stdout = capsys.readouterr().out
+    assert "Pre-auth report" in stdout
+    assert "Pre-auth recon: 2 critical" in stdout
+    assert (out_dir / "recon" / "recon.html").is_file()
+    assert (out_dir / "recon" / "recon.json").is_file()

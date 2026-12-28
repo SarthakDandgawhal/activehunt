@@ -493,6 +493,85 @@ def _adpeas_section(findings: Findings) -> str:
     return "".join(parts)
 
 
+def _recon_section(findings: Findings) -> str:
+    recon = findings.recon or {}
+    if not recon:
+        return ""
+    stats = recon.get("stats") or {}
+    severity_badge = {
+        "Critical": "red",
+        "High": "red",
+        "Medium": "amber",
+        "Low": "blue",
+        "Info": "gray",
+    }
+    parts = ['<section class="panel"><h2>Pre-auth findings and detected vulnerabilities</h2>']
+    lede = (
+        f"Unauthenticated enumeration against <code>{esc(recon.get('target', ''))}</code> "
+        f"({esc(recon.get('resolved_ip') or 'unresolved')}), domain {esc(recon.get('discovered_domain') or 'unknown')}, "
+        f"DC {esc(recon.get('discovered_dc') or 'unknown')}; nmap "
+        f"{'available' if recon.get('nmap_available') else 'not available'}."
+    )
+    parts.append(f'<p class="lede">{lede}</p>')
+    badges = [
+        _badge(f"{stats.get('critical', 0)} critical", "red"),
+        _badge(f"{stats.get('high', 0)} high", "red"),
+        _badge(f"{stats.get('medium', 0)} medium", "amber"),
+        _badge(f"{stats.get('low', 0)} low", "blue"),
+        _badge(f"{stats.get('info', 0)} info", "gray"),
+        _badge(f"{stats.get('vulnerabilities', 0)} vulnerability/vulnerabilities", "red"),
+        _badge(f"{stats.get('misconfigurations', 0)} misconfiguration(s)", "amber"),
+    ]
+    parts.append(f'<p>{" ".join(badges)}</p>')
+    roastable = recon.get("roastable_users") or []
+    if roastable:
+        parts.append(
+            '<p><strong>AS-REP roastable accounts:</strong> '
+            + ", ".join(f"<code>{esc(name)}</code>" for name in roastable)
+            + "</p>"
+        )
+
+    rows = []
+    for item in recon.get("findings") or []:
+        badge = (
+            f'<span class="badge badge-{severity_badge.get(item.get("severity", ""), "gray")}">'
+            f'{esc(item.get("severity", ""))}</span>'
+        )
+        title = esc(item.get("title", "")) + (
+            f" <code>{esc(item['cve'])}</code>" if item.get("cve") else ""
+        )
+        rows.append(
+            "<tr>"
+            f"<td>{badge}</td>"
+            f"<td>{esc(item.get('category', ''))}</td>"
+            f"<td><code>{esc(item.get('target', ''))}</code></td>"
+            f"<td><strong>{title}</strong></td>"
+            f"<td>{esc(item.get('detail', ''))}</td>"
+            f"<td>{esc(item.get('recommendation', ''))}</td>"
+            "</tr>"
+        )
+    parts.append(
+        '<table><thead><tr><th>Severity</th><th>Category</th><th>Target</th><th>Finding</th>'
+        "<th>Detail</th><th>Recommendation</th></tr></thead><tbody>"
+        + ("".join(rows) if rows else '<tr><td colspan="6">No findings.</td></tr>')
+        + "</tbody></table>"
+    )
+    artifacts = recon.get("artifacts") or {}
+    if artifacts:
+        artifact_bits = [
+            f"<code>recon/{esc(artifacts[key])}</code> ({esc(label)})"
+            for key, label in (("html", "HTML"), ("markdown", "Markdown"), ("json", "JSON"), ("asrep", "AS-REP hashes"))
+            if artifacts.get(key)
+        ]
+        if artifact_bits:
+            parts.append(f'<p class="empty">Pre-auth artifacts: {", ".join(artifact_bits)}.</p>')
+    errors = recon.get("errors") or []
+    if errors:
+        parts.append('<ul class="notes">' + "".join(f"<li>{esc(error)}</li>" for error in errors) + "</ul>")
+    parts.append("</section>")
+    return "".join(parts)
+
+
 def _notes_section(findings: Findings, collection: Collection) -> str:
     items = "".join(f"<li>{esc(note)}</li>" for note in findings.notes)
     errors = ""
@@ -532,6 +611,7 @@ def render_html(collection: Collection, findings: Findings) -> str:
             _dcsync_section(findings),
             _acl_section(findings),
             _adpeas_section(findings),
+            _recon_section(findings),
             _notes_section(findings, collection),
             _recommendations_section(findings),
         ]
