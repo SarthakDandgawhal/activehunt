@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Local development scratch (reference sources, wheels, notes)
+.dev/
+.wheels/
+
+# ActiveHunt output (collected domain data, hashes, reports)
+activehunt-out/
+out/
+*.ccache
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

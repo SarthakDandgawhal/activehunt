@@ -1,0 +1,188 @@
+# ActiveHunt
+
+ActiveHunt is a command line tool for Active Directory assessments. It enumerates a domain over LDAP, reads ACLs, finds Kerberoastable and AS-REP roastable accounts, works out how an ordinary user could reach a privileged group, and writes the results as a BloodHound export, a Markdown report, and a single-file HTML report with attack-path diagrams.
+
+It is built on [Impacket](https://github.com/fortra/impacket) and writes the v5 JSON format used by the legacy BloodHound.py collector, so the zip imports into BloodHound 4.2/4.3 without conversion.
+
+> Use ActiveHunt only on domains you own or have written permission to test. See [docs/authorized-use.md](docs/authorized-use.md) for what that means on the wire and how to handle the output.
+
+## What one run produces
+
+`activehunt collect` writes a directory like this:
+
+```
+out/
+├── collection.json              # every collected object, for offline analysis
+├── raw/                         # the same data split per object type
+├── findings.json                # findings, stats, and paths as JSON
+├── report.md                    # Markdown report
+├── report.html                  # self-contained HTML report with SVG path diagrams
+└── bloodhound/
+    ├── users.json               # BloodHound v5 collector format
+    ├── groups.json
+    ├── computers.json
+    ├── domains.json
+    ├── ous.json
+    ├── gpos.json
+    ├── containers.json
+    └── bloodhound_CORP_20261228_120000.zip
+```
+
+`activehunt roast` adds `hashes/kerberoast.txt`, `hashes/asrep.txt`, and `hashes/roast_results.json`.
+
+An example report generated from the synthetic lab fixture in the test suite is in [examples/sample-report.html](examples/sample-report.html).
+
+## What it does
+
+- Enumerates users, groups, computers, OUs, GPOs, containers, and the domain object with paged LDAP searches.
+- Parses `nTSecurityDescriptor` and translates allow ACEs into BloodHound-style rights: `GenericAll`, `GenericWrite`, `WriteDacl`, `WriteOwner`, `Owns`, `ForceChangePassword`, `AddMember`, `AddSelf`, `AllExtendedRights`, `ReadLAPSPassword`, `AddKeyCredentialLink`, and the `GetChanges`/`GetChangesAll`/`GetChangesInFilteredSet` replication rights.
+- Resolves group membership, including nested groups, `memberOf`, and primary groups (`primaryGroupID`).
+- Optionally queries member hosts over SMB/RPC for network sessions (`srvsvc`), interactive logons (`wkssvc`), and local Administrators membership (`samr`).
+- Requests Kerberos service tickets for enabled accounts with SPNs, and AS-REPs for enabled accounts that do not require pre-authentication. Tickets are saved in Hashcat format; ActiveHunt never tries to crack them.
+- Builds an attack graph and reports the shortest path from each starting principal to its nearest high-value target.
+- Exports BloodHound data, writes the reports, and keeps the raw collection for offline re-analysis.
+
+What it deliberately leaves out: exploitation, remote command execution, secret dumping, hash cracking, ADCS certificate template collection, GPO link edges, and domain trusts. "Lateral movement discovery" here means finding paths in the collected graph, not walking them.
+
+## Requirements
+
+- Python 3.10 or newer (tested on 3.10 and 3.13)
+- Impacket 0.13.0 or newer and PyYAML 6
+- A domain account: password, NT hash, AES key, or a Kerberos ccache
+- Network access to a domain controller: TCP 389 for LDAP (636 for LDAPS), TCP 88 for Kerberos, and TCP 445 for `--sessions` / `--local-admins`
+- For Kerberos authentication, use the DNS domain name (`corp.local`), not the NetBIOS name
+
+## Install
+
+With pipx, which keeps the tool and its dependencies out of your other Python projects:
+
+```bash
+pipx install .
+```
+
+Or in a virtual environment:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install .
+```
+
+From a clone, for development:
+
+```bash
+pip install -e ".[dev]"
+```
+
+## Quick start
+
+Check the environment and reachability first:
+
+```bash
+activehunt doctor --dc dc01.corp.local
+```
+
+Collect LDAP data and ACLs and build the reports. `--ask-password` prompts instead of putting the password in shell history:
+
+```bash
+activehunt collect --dc dc01.corp.local -d corp.local -u alice --ask-password -o out
+```
+
+Open `out/report.html` in a browser. It lists the shortest paths to high-value targets first, then Kerberoastable and AS-REP roastable accounts, unconstrained delegation, RBCD, DCSync rights, ACL counts, collection notes, and recommendations.
+
+To include logged-on sessions and local administrator membership (needs local admin rights on the target hosts, and it is slower because every enabled computer is contacted):
+
+```bash
+activehunt collect --dc dc01.corp.local -d corp.local -u alice --ask-password --sessions --local-admins -o out-full
+```
+
+To request tickets for the accounts found in a collection:
+
+```bash
+activehunt roast --dc dc01.corp.local -d corp.local -u alice --ask-password --mode all -o out
+```
+
+`--mode` accepts `kerberoast`, `asrep`, or `all`. The hashes land in `out/hashes/`. Hashcat mode numbers for the common formats are 13100 (RC4 TGS), 19600 and 19700 (AES128/AES256 TGS), and 18200 (RC4 AS-REP). AES AS-REP replies are written as `$krb5asrep$17$...` or `$krb5asrep$18$...`; check `hashcat --example-hashes | grep krb5asrep` on your Hashcat version for the matching mode.
+
+Path analysis and reports work offline from a saved collection:
+
+```bash
+activehunt paths --collection out --start alice --target "Domain Admins"
+activehunt report --collection out --max-paths 50
+```
+
+### Importing into BloodHound
+
+The zip in `out/bloodhound/` uses the v5 JSON schema (users, groups, computers, domains, OUs, GPOs, containers, with `Members`, `Aces`, `Sessions`, `LocalAdmins`, `AllowedToDelegate`, `AllowedToAct`, `SPNTargets`, `HasSIDHistory`, and `ChildObjects`). Upload it through BloodHound Legacy 4.2/4.3's "Upload File(s)" dialog.
+
+BloodHound CE's SharpHound collector writes a newer schema (version 6, with local groups as separate objects). ActiveHunt does not emit that schema yet. If you use CE, rely on the bundled HTML/Markdown reports for path analysis, or feed CE with a CE-native collector. See [docs/usage.md](docs/usage.md#bloodhound-import) for details.
+
+## How paths are found
+
+Every collected object becomes a node. Edges point in the direction an attacker would move: an edge `X -> Y` means control of X gives control of, or equivalent access to, Y.
+
+| Edge | Direction | Where it comes from |
+| --- | --- | --- |
+| `MemberOf` | principal to group | group `member`, object `memberOf`, `primaryGroupID` |
+| `AdminTo` | principal or group to computer | Domain Admins, Enterprise Admins, and BUILTIN\Administrators to every computer; SAMR local admins with `--local-admins` |
+| `HasSession` | computer to user | `srvsvc` network sessions and `wkssvc` interactive logons with `--sessions` |
+| `GenericAll`, `GenericWrite`, `WriteDacl`, `WriteOwner`, `Owns`, `ForceChangePassword`, `AddMember`, `AddSelf`, `AllExtendedRights`, `ReadLAPSPassword`, `AddKeyCredentialLink` | controlling principal to target object | DACL entries |
+| `DCSync` | principal to domain | `GetChanges` plus `GetChangesAll` on the domain object |
+| `AllowedToDelegate` | principal to computer | `msDS-AllowedToDelegateTo` |
+| `AllowedToAct` | principal to computer | `msDS-AllowedToActOnBehalfOfOtherIdentity` (RBCD) |
+| `HasSIDHistory` | user to principal | `sIDHistory` entries that resolve to collected objects |
+
+`HasSession` runs from computer to user, which is the reverse of how BloodHound draws it. Controlling a host lets you steal the credentials of users logged on to it, and that is the direction path finding needs.
+
+By default the search starts from every enabled, non-privileged user, since a normal account is usually the foothold. Targets are the high-value nodes: Domain Admins, Enterprise Admins, Schema Admins, Domain Controllers, BUILTIN\Administrators, other privileged built-in groups, `krbtgt`, the domain object, and domain controllers. Each start is shown once, with its shortest path to the nearest target. Use `--start` and `--target` to change either side.
+
+## Configuration file
+
+Every option can go in a YAML file passed with `--config`, and explicit flags override it. Passwords stay out of process listings and shell history this way:
+
+```yaml
+dc: dc01.corp.local
+domain: corp.local
+username: alice
+ask_password: true
+output_dir: out
+sessions: true
+local_admins: false
+max_paths: 25
+```
+
+The full key list is in [docs/usage.md](docs/usage.md#configuration-file). Keep the file readable only by you; it may contain a password.
+
+## Things to know
+
+- **Kerberos needs an FQDN.** `-d corp.local` works; `-d CORP` is rejected for Kerberos authentication and roasting because the realm would be wrong. NTLM works with either, and the FQDN is read from the RootDSE.
+- **Sessions and local admins are best effort.** Hosts that refuse `srvsvc`, `wkssvc`, or SAMR are recorded in `collection.json` under `errors` and skipped. One unreachable machine does not stop the run.
+- **Deny ACEs are not modelled.** BloodHound has no deny edges, so an explicit deny that blocks an allow right is not subtracted. Treat ACL-based paths as leads to verify.
+- **One domain per run.** Trusts and cross-domain hops are not followed.
+- **The BloodHound export targets Legacy 4.2/4.3.** It follows the same schema as BloodHound.py 1.9's legacy collector. BloodHound CE's v6 schema is not emitted yet.
+- **Hashes are sensitive.** `hashes/*.txt` and `report.*` contain ticket material and domain details. Store them like any other assessment evidence.
+- **Antivirus may quarantine Impacket files.** Some endpoint products flag individual Impacket modules as false positives. [docs/setup.md](docs/setup.md#antivirus-and-impacket) has the details and workarounds.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+The test suite is fully offline. It uses a synthetic domain fixture and a fake LDAP client, plus a parser round-trip for real security descriptor bytes built with Impacket's `ldaptypes`. Nothing in the tests contacts a network.
+
+## Documentation
+
+- [docs/setup.md](docs/setup.md): installation, credentials, network prerequisites, troubleshooting
+- [docs/usage.md](docs/usage.md): every command and option, config keys, output files, workflows
+- [docs/architecture.md](docs/architecture.md): modules, data flow, ACL mapping, graph rules, BloodHound schema
+- [docs/authorized-use.md](docs/authorized-use.md): authorization, what runs on the wire, handling evidence
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+## Credits
+
+Impacket by Fortra and contributors does the LDAP, Kerberos, SMB, and RPC work. The BloodHound JSON layout follows the collector format maintained by the BloodHound.py project, and the ACL right names follow BloodHound's graph model.

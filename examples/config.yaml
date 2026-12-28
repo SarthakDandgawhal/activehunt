@@ -1,0 +1,46 @@
+# ActiveHunt configuration example.
+#
+# Copy this file, restrict permissions (chmod 600 on Linux/macOS), and pass it
+# with --config. Explicit CLI flags override anything set here.
+#
+#   activehunt collect --config config.yaml
+
+dc: dc01.corp.local
+# dc_ip: 10.0.0.10          # connect to this IP while keeping --dc as the hostname
+domain: corp.local
+username: alice
+
+# Pick one authentication method:
+ask_password: true
+# password: "change-me"
+# hashes: "aad3b435b51404eeaad3b435b51404ee:31d6cfe0d16ae931b73c59d7e0c089c0"
+# aes_key: "0000000000000000000000000000000000000000000000000000000000000000"
+# ccache: /tmp/alice.ccache
+
+# Kerberos and transport options
+# use_kerberos: false       # implied by ccache and aes_key
+# kdc_host: dc01.corp.local
+# ldaps: false
+# timeout: 30
+# base_dn: "DC=corp,DC=local"
+
+output_dir: activehunt-out
+
+# Collection options (collect / enum)
+acls: true                  # read and translate nTSecurityDescriptor
+sessions: false             # query srvsvc and wkssvc on every enabled computer
+local_admins: false         # query SAMR on every enabled computer
+page_size: 1000
+delay: 0.0                  # seconds between remote hosts or Kerberos requests
+
+# Path search (collect / paths / report)
+max_paths: 20
+# start:
+#   - alice
+#   - svc_backup
+# targets:
+#   - "Domain Admins"
+
+# Logging
+verbose: false
+debug: false
