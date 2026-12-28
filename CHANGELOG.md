@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.0 - 2026-12-28
+
+adPEAS integration (optional, Windows only):
+
+- New `activehunt adpeas fetch` command downloads a pinned adPEAS v2.16.2 build from the upstream repository after explicit license acceptance (`--accept-license`), stores it under `~/.activehunt/tools/adPEAS`, and records the SHA-256. No adPEAS code is bundled; adPEAS keeps its own source-available license.
+- New `activehunt adpeas run` command runs adPEAS through a generated Windows PowerShell wrapper (password, NT hash, AES128/AES256, or `--windows-auth`; credentials passed through child-process environment variables), captures console output, and parses the JSON export (`CacheVersion` 1).
+- `collect --adpeas` runs adPEAS in the same pass, with platform, script, and credential preflight checks before contacting LDAP.
+- `adpeas run --merge-collection` attaches adPEAS results to an existing collection and regenerates `findings.json`, `report.md`, and `report.html`.
+- Findings, Markdown and HTML reports, and the console summary gain an "adPEAS assessment" section with module counts, Finding/Hint rows (up to 250 stored), and artifact references. Incomplete scans are flagged.
+- New options: `--opsec`, `--no-secrets`, `--modules`, `--exclude-modules` (default `Shares,Bloodhound`), `--include-privileged`, `--inactive-days`, and `--scan-timeout`.
+- New config keys: `adpeas`, `adpeas_script`, `adpeas_windows_auth`, `adpeas_opsec`, `adpeas_no_secrets`, `adpeas_modules`, `adpeas_exclude_modules`, `adpeas_scan_timeout`, `adpeas_include_privileged`, `adpeas_inactive_days`, and `tools_dir`.
+- Documentation: new `docs/adpeas.md`; updates to README, usage, architecture, setup, authorized-use, and the example config.
+- Tests: 134 offline tests (98 previous plus 36 for adPEAS), including a Windows-only PowerShell stub test that runs the generated wrapper against a stub adPEAS module in password, Windows-auth, and NT-hash modes.
+
 ## 1.0.0 - 2026-12-28
 
 First release.

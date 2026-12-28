@@ -7,6 +7,7 @@ from typing import Any
 from . import __version__
 from .analysis import Findings
 from .models import Collection
+from .util import truncate
 
 EDGE_DESCRIPTIONS = {
     "MemberOf": "member of",
@@ -122,6 +123,14 @@ def build_recommendations(findings: Findings) -> list[str]:
             "removing a single edge (an ACL entry, a group membership, or an exposed session) breaks each path "
             "without broad re-permissioning."
         )
+    adpeas = findings.adpeas or {}
+    adpeas_counts = adpeas.get("severity_counts") or {}
+    if adpeas and int(adpeas_counts.get("Finding") or 0) > 0:
+        recommendations.append(
+            f"adPEAS reported {adpeas_counts.get('Finding', 0)} finding(s) and {adpeas_counts.get('Hint', 0)} "
+            "hint(s) across its checks. Work through the Finding rows in the adPEAS section first (ADCS, ACL, "
+            "delegation, GPO, and credential checks) and confirm each one in the adPEAS HTML report."
+        )
     recommendations.append(
         "Deploy LAPS or Windows LAPS on member hosts that do not have it, and keep local administrator rights "
         "separate from domain admin accounts (tiered administration)."
@@ -174,6 +183,13 @@ def render_markdown(collection: Collection, findings: Findings) -> str:
     lines.append(
         f"- **Remote data:** {stats['sessions']} session(s) and {stats['local_admins']} local administrator entry(ies) collected."
     )
+    if findings.adpeas:
+        adpeas_counts = findings.adpeas.get("severity_counts") or {}
+        lines.append(
+            f"- **adPEAS {findings.adpeas.get('tool_version', '')}:** {adpeas_counts.get('Finding', 0)} finding(s), "
+            f"{adpeas_counts.get('Hint', 0)} hint(s), {adpeas_counts.get('Note', 0)} note(s); "
+            f"{'complete' if findings.adpeas.get('complete', True) else 'incomplete scan'}."
+        )
     lines.append("")
 
     # -- attack paths --------------------------------------------------
@@ -276,6 +292,86 @@ def render_markdown(collection: Collection, findings: Findings) -> str:
         lines.append("No ACL rights were collected.")
     lines.append("")
 
+    # -- adpeas --------------------------------------------------------
+    adpeas = findings.adpeas or {}
+    if adpeas:
+        counts = adpeas.get("severity_counts") or {}
+        lines.append("## adPEAS assessment")
+        lines.append("")
+        meta_bits = [
+            f"adPEAS {adpeas.get('tool_version') or 'unknown'}",
+            f"domain {adpeas.get('domain') or 'unknown'}",
+            f"server {adpeas.get('server') or 'unknown'}",
+        ]
+        if adpeas.get("scan_start"):
+            meta_bits.append(f"scan started {adpeas['scan_start']}")
+        meta_bits.append("complete" if adpeas.get("complete", True) else "INCOMPLETE")
+        lines.append("; ".join(meta_bits) + ".")
+        lines.append("")
+        if adpeas.get("completed_modules"):
+            lines.append("Modules completed: " + ", ".join(adpeas["completed_modules"]) + ".")
+            lines.append("")
+        lines.append(
+            f"Rows: {counts.get('Finding', 0)} finding(s), {counts.get('Hint', 0)} hint(s), "
+            f"{counts.get('Note', 0)} note(s), {counts.get('Secure', 0)} secure, "
+            f"{counts.get('Standard', 0)} standard (total {adpeas.get('finding_count', 0)})."
+        )
+        lines.append("")
+        category_counts = adpeas.get("category_counts") or {}
+        if category_counts:
+            rows = []
+            for category in sorted(category_counts):
+                bucket = category_counts[category]
+                rows.append(
+                    [
+                        category,
+                        bucket.get("Finding", 0),
+                        bucket.get("Hint", 0),
+                        bucket.get("Note", 0),
+                        bucket.get("Secure", 0),
+                        bucket.get("Standard", 0),
+                        bucket.get("total", 0),
+                    ]
+                )
+            lines.append(md_table(["Module", "Finding", "Hint", "Note", "Secure", "Standard", "Total"], rows))
+            lines.append("")
+        highlights = adpeas.get("highlights") or []
+        if highlights:
+            lines.append("### adPEAS findings and hints")
+            lines.append("")
+            shown = highlights[:25]
+            rows = [
+                [
+                    item.get("severity", ""),
+                    item.get("category", ""),
+                    item.get("check", ""),
+                    item.get("subject") or "-",
+                    truncate(item.get("text", ""), 160),
+                ]
+                for item in shown
+            ]
+            lines.append(md_table(["Severity", "Module", "Check", "Subject", "Detail"], rows))
+            lines.append("")
+            total_highlights = int(adpeas.get("highlight_count") or len(highlights))
+            if total_highlights > len(shown):
+                lines.append(
+                    f"Showing {len(shown)} of {total_highlights} finding/hint row(s). The full list is in "
+                    "`adpeas/adpeas_report.html` and `adpeas/adpeas_report.json`."
+                )
+                lines.append("")
+        artifacts = adpeas.get("artifacts") or {}
+        if artifacts:
+            artifact_bits = []
+            for key, label in (("html", "interactive HTML"), ("json", "JSON"), ("text", "text"), ("console", "console transcript")):
+                if artifacts.get(key):
+                    artifact_bits.append(f"`adpeas/{artifacts[key]}` ({label})")
+            if artifact_bits:
+                lines.append("adPEAS artifacts: " + ", ".join(artifact_bits) + ".")
+                lines.append("")
+        for note in adpeas.get("notes") or []:
+            lines.append(f"- {note}")
+        lines.append("")
+
     # -- notes ---------------------------------------------------------
     lines.append("## Collection notes")
     lines.append("")
@@ -319,6 +415,14 @@ def print_console_summary(console: Any, collection: Collection, findings: Findin
         f"AS-REP {stats['asrep_roastable']} | unconstrained delegation {stats['unconstrained_delegation']} | "
         f"DCSync {stats['dcsync_principals']} | attack paths {stats['attack_paths']}"
     )
+    if findings.adpeas:
+        adpeas_counts = findings.adpeas.get("severity_counts") or {}
+        console.line(
+            f"  adPEAS {findings.adpeas.get('tool_version', '')}: "
+            f"{adpeas_counts.get('Finding', 0)} finding(s), {adpeas_counts.get('Hint', 0)} hint(s), "
+            f"{adpeas_counts.get('Note', 0)} note(s) | complete: "
+            f"{'yes' if findings.adpeas.get('complete', True) else 'no'}"
+        )
     if findings.paths:
         console.heading("Shortest attack paths")
         for index, path in enumerate(findings.paths[:5], start=1):

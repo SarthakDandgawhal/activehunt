@@ -3,12 +3,14 @@ import json
 import pytest
 
 from activehunt.cli import main
+from activehunt.errors import DependencyError
 from activehunt.kerberos import RoastResult
 from activehunt.storage import load_collection, save_collection
 
 from conftest import (
     DOMAIN_SID,
     FakeLDAPClient,
+    make_adpeas_report,
     make_collection,
 )
 
@@ -21,13 +23,13 @@ def test_version_and_help(capsys):
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "ActiveHunt 1.0.0" in capsys.readouterr().out
+    assert "ActiveHunt 1.1.0" in capsys.readouterr().out
 
     with pytest.raises(SystemExit) as excinfo:
         main(["--help"])
     assert excinfo.value.code == 0
     help_text = capsys.readouterr().out
-    for command in ("collect", "enum", "roast", "paths", "report", "doctor"):
+    for command in ("collect", "enum", "roast", "paths", "report", "doctor", "adpeas"):
         assert command in help_text
 
 
@@ -76,7 +78,7 @@ def test_collect_offline_end_to_end(tmp_path, monkeypatch, capsys):
     assert collection.domain.sid == DOMAIN_SID
     assert collection.auth["username"] == "alice"
     assert collection.options["sessions"] is False
-    assert collection.tool == "ActiveHunt 1.0.0"
+    assert collection.tool == "ActiveHunt 1.1.0"
     assert "secret" not in json.dumps(collection.auth)
     assert "secret" not in (out_dir / "collection.json").read_text(encoding="utf-8")
 
@@ -257,3 +259,317 @@ def test_roast_command_with_no_targets(tmp_path, collection, monkeypatch, capsys
     rc = main(["roast", *base_auth_args(), "--from-collection", str(source), "-o", str(tmp_path / "out")])
     assert rc == 0
     assert "No roastable accounts" in capsys.readouterr().out
+
+
+# -- adPEAS integration ------------------------------------------------
+def test_adpeas_without_action_returns_usage_error(capsys):
+    assert main(["adpeas"]) == 2
+    assert "choose an adpeas action" in capsys.readouterr().err
+
+
+def test_adpeas_fetch_requires_license_acceptance(capsys):
+    rc = main(["adpeas", "fetch"])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "--accept-license" in err
+    assert "source-available" in err
+
+
+def test_adpeas_fetch_cli(tmp_path, monkeypatch, capsys):
+    meta = {
+        "path": str(tmp_path / "adPEAS_min.ps1"),
+        "sha256": "ab" * 32,
+        "cached": False,
+        "ref": "v2.16.2",
+        "script": "adPEAS_min.ps1",
+    }
+    calls = {}
+
+    def fake_fetch(tools_dir=None, ref="v2.16.2", script="adPEAS_min.ps1", accept_license=False, force=False):
+        calls.update(
+            {
+                "tools_dir": tools_dir,
+                "ref": ref,
+                "script": script,
+                "accept_license": accept_license,
+                "force": force,
+            }
+        )
+        return dict(meta)
+
+    monkeypatch.setattr("activehunt.cli.fetch_adpeas", fake_fetch)
+    rc = main(["adpeas", "fetch", "--accept-license", "--tools-dir", str(tmp_path)])
+    assert rc == 0
+    assert calls["accept_license"] is True
+    assert calls["tools_dir"] == str(tmp_path)
+    assert calls["ref"] == "v2.16.2"
+    out = capsys.readouterr().out
+    assert "adPEAS saved to" in out
+    assert "sha256" in out
+    assert "source-available" in out
+
+    meta["cached"] = True
+    rc = main(["adpeas", "fetch", "--accept-license", "--force"])
+    assert rc == 0
+    assert calls["force"] is True
+    assert "already present" in capsys.readouterr().out
+
+
+def test_adpeas_run_merges_into_collection(tmp_path, collection, monkeypatch, capsys):
+    source = tmp_path / "saved"
+    save_collection(collection, source)
+    stub = tmp_path / "adPEAS_min.ps1"
+    stub.write_text("# stub", encoding="utf-8")
+    out_dir = source / "adpeas"
+    calls = {}
+
+    def fake_run(script, output_dir, options, secrets, scan_timeout=3600, progress=None):
+        calls.update(
+            {
+                "script": script,
+                "output_dir": output_dir,
+                "options": options,
+                "secrets": secrets,
+                "scan_timeout": scan_timeout,
+            }
+        )
+        if progress:
+            progress("stub progress")
+        return make_adpeas_report()
+
+    monkeypatch.setattr("activehunt.cli.run_adpeas", fake_run)
+    rc = main(
+        [
+            "adpeas",
+            "run",
+            *base_auth_args(),
+            "--script",
+            str(stub),
+            "--merge-collection",
+            str(source / "collection.json"),
+            "--modules",
+            "Creds,Rights",
+            "--exclude-modules",
+            "",
+            "--opsec",
+            "--no-secrets",
+            "--scan-timeout",
+            "600",
+        ]
+    )
+    assert rc == 0
+    assert calls["script"] == stub
+    assert calls["output_dir"] == out_dir
+    options = calls["options"]
+    assert options.auth_mode == "password"
+    assert options.domain == "corp.local"
+    assert options.server == "dc01.corp.local"
+    assert options.modules == ["Creds", "Rights"]
+    assert options.exclude_modules == []
+    assert options.opsec is True and options.no_secrets is True
+    assert calls["secrets"] == {"AH_ADPEAS_USERNAME": "alice", "AH_ADPEAS_PASSWORD": "secret"}
+    assert calls["scan_timeout"] == 600
+
+    stdout = capsys.readouterr().out
+    assert "adPEAS summary" in stdout
+    assert "6 finding(s), 4 hint(s)" in stdout
+    assert "stub progress" in stdout
+    assert "Attached adPEAS results" in stdout
+
+    reloaded = load_collection(source)
+    assert reloaded.adpeas is not None
+    assert reloaded.adpeas.tool_version == "2.16.2"
+    assert reloaded.options["adpeas"] is True
+
+    findings = json.loads((source / "findings.json").read_text(encoding="utf-8"))
+    assert findings["stats"]["adpeas_findings"] == 6
+    assert findings["stats"]["adpeas_hints"] == 4
+    assert findings["adpeas"]["domain"] == "corp.local"
+    assert len(findings["adpeas"]["highlights"]) == 5
+
+    markdown = (source / "report.md").read_text(encoding="utf-8")
+    html = (source / "report.html").read_text(encoding="utf-8")
+    assert "## adPEAS assessment" in markdown
+    assert "adPEAS 2.16.2" in markdown
+    assert "adPEAS assessment" in html
+    assert "ESC1" in html
+    assert (out_dir / "adpeas_summary.json").is_file()
+
+
+def test_adpeas_run_windows_auth_without_credentials(tmp_path, monkeypatch, capsys):
+    stub = tmp_path / "adPEAS_min.ps1"
+    stub.write_text("# stub", encoding="utf-8")
+    calls = {}
+
+    def fake_run(script, output_dir, options, secrets, scan_timeout=3600, progress=None):
+        calls["options"] = options
+        calls["secrets"] = secrets
+        return make_adpeas_report()
+
+    monkeypatch.setattr("activehunt.cli.run_adpeas", fake_run)
+    rc = main(
+        [
+            "adpeas",
+            "run",
+            "--windows-auth",
+            "-d",
+            "corp.local",
+            "--dc",
+            "dc01.corp.local",
+            "--script",
+            str(stub),
+            "-o",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert rc == 0
+    assert calls["options"].auth_mode == "windows"
+    assert calls["options"].server == "dc01.corp.local"
+    assert calls["secrets"] == {}
+    assert (tmp_path / "out" / "adpeas_summary.json").is_file()
+    assert "adPEAS summary" in capsys.readouterr().out
+
+
+def test_adpeas_run_requires_script(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("activehunt.cli.locate_adpeas", lambda script=None, tools_dir=None: None)
+    monkeypatch.chdir(tmp_path)
+    rc = main(["adpeas", "run", *base_auth_args(), "-o", str(tmp_path / "out")])
+    assert rc == 1
+    assert "adPEAS script not found" in capsys.readouterr().err
+
+
+def test_collect_with_adpeas_offline(tmp_path, monkeypatch, capsys):
+    fake = FakeLDAPClient()
+    monkeypatch.setattr("activehunt.cli.LDAPClient", lambda auth: fake)
+    stub = tmp_path / "adPEAS_min.ps1"
+    stub.write_text("# stub", encoding="utf-8")
+    monkeypatch.setattr("activehunt.cli.ensure_platform", lambda: "powershell.exe")
+    calls = {}
+
+    def fake_run(script, output_dir, options, secrets, scan_timeout=3600, progress=None):
+        calls.update(
+            {
+                "script": script,
+                "output_dir": output_dir,
+                "options": options,
+                "secrets": secrets,
+            }
+        )
+        return make_adpeas_report()
+
+    monkeypatch.setattr("activehunt.cli.run_adpeas", fake_run)
+    out_dir = tmp_path / "out-adpeas"
+    rc = main(
+        [
+            "collect",
+            *base_auth_args(),
+            "--adpeas",
+            "--adpeas-script",
+            str(stub),
+            "--adpeas-modules",
+            "Creds,Rights",
+            "-o",
+            str(out_dir),
+        ]
+    )
+    assert rc == 0
+    assert calls["script"] == stub
+    assert calls["output_dir"] == out_dir / "adpeas"
+    assert calls["options"].modules == ["Creds", "Rights"]
+    assert calls["secrets"]["AH_ADPEAS_PASSWORD"] == "secret"
+    stdout = capsys.readouterr().out
+    assert "adPEAS summary" in stdout
+    assert "adPEAS report" in stdout
+
+    collection = load_collection(out_dir)
+    assert collection.adpeas is not None
+    assert collection.adpeas.tool_version == "2.16.2"
+    assert collection.options["adpeas"] is True
+    findings = json.loads((out_dir / "findings.json").read_text(encoding="utf-8"))
+    assert findings["stats"]["adpeas_findings"] == 6
+    assert findings["stats"]["attack_paths"] == 1
+    assert "adPEAS assessment" in (out_dir / "report.html").read_text(encoding="utf-8")
+
+
+def test_collect_with_adpeas_preflight_fails_before_ldap(tmp_path, monkeypatch, capsys):
+    connected = {"called": False}
+
+    def fake_ldap(auth):
+        connected["called"] = True
+        raise AssertionError("LDAP must not be contacted when the adPEAS preflight fails")
+
+    def not_windows():
+        raise DependencyError("adPEAS is a Windows PowerShell tool (test)")
+
+    monkeypatch.setattr("activehunt.cli.LDAPClient", fake_ldap)
+    monkeypatch.setattr("activehunt.cli.ensure_platform", not_windows)
+    rc = main(["collect", *base_auth_args(), "--adpeas", "-o", str(tmp_path / "out")])
+    assert rc == 1
+    assert "Windows PowerShell" in capsys.readouterr().err
+    assert connected["called"] is False
+
+
+def test_adpeas_run_uses_config_settings(tmp_path, monkeypatch, capsys):
+    stub = tmp_path / "adPEAS_min.ps1"
+    stub.write_text("# stub", encoding="utf-8")
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "dc: dc01.corp.local\n"
+        "domain: corp.local\n"
+        "adpeas_windows_auth: true\n"
+        f"adpeas_script: {stub.as_posix()}\n"
+        "adpeas_modules: Creds,Rights\n"
+        "adpeas_opsec: true\n"
+        "adpeas_no_secrets: true\n"
+        "adpeas_scan_timeout: 300\n",
+        encoding="utf-8",
+    )
+    calls = {}
+
+    def fake_run(script, output_dir, options, secrets, scan_timeout=3600, progress=None):
+        calls.update({"script": script, "options": options, "secrets": secrets, "scan_timeout": scan_timeout})
+        return make_adpeas_report()
+
+    monkeypatch.setattr("activehunt.cli.run_adpeas", fake_run)
+    rc = main(["adpeas", "run", "--config", str(config), "-o", str(tmp_path / "out")])
+    assert rc == 0
+    assert calls["script"] == stub
+    assert calls["options"].auth_mode == "windows"
+    assert calls["secrets"] == {}
+    assert calls["options"].modules == ["Creds", "Rights"]
+    assert calls["options"].opsec is True and calls["options"].no_secrets is True
+    assert calls["scan_timeout"] == 300
+    assert "adPEAS summary" in capsys.readouterr().out
+
+
+def test_adpeas_run_uses_config_settings(tmp_path, monkeypatch, capsys):
+    stub = tmp_path / "adPEAS_min.ps1"
+    stub.write_text("# stub", encoding="utf-8")
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "dc: dc01.corp.local\n"
+        "domain: corp.local\n"
+        "adpeas_windows_auth: true\n"
+        f"adpeas_script: {stub.as_posix()}\n"
+        "adpeas_modules: Creds,Rights\n"
+        "adpeas_opsec: true\n"
+        "adpeas_no_secrets: true\n"
+        "adpeas_scan_timeout: 300\n",
+        encoding="utf-8",
+    )
+    calls = {}
+
+    def fake_run(script, output_dir, options, secrets, scan_timeout=3600, progress=None):
+        calls.update({"script": script, "options": options, "secrets": secrets, "scan_timeout": scan_timeout})
+        return make_adpeas_report()
+
+    monkeypatch.setattr("activehunt.cli.run_adpeas", fake_run)
+    rc = main(["adpeas", "run", "--config", str(config), "-o", str(tmp_path / "out")])
+    assert rc == 0
+    assert calls["script"] == stub
+    assert calls["options"].auth_mode == "windows"
+    assert calls["secrets"] == {}
+    assert calls["options"].modules == ["Creds", "Rights"]
+    assert calls["options"].opsec is True and calls["options"].no_secrets is True
+    assert calls["scan_timeout"] == 300
+    assert "adPEAS summary" in capsys.readouterr().out

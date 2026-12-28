@@ -55,6 +55,7 @@ class Findings:
     dcsync_principals: list[dict[str, Any]] = field(default_factory=list)
     acl_rights: dict[str, int] = field(default_factory=dict)
     paths: list[dict[str, Any]] = field(default_factory=list)
+    adpeas: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -232,6 +233,17 @@ def analyze(
             1 for user in collection.users if user.dont_req_preauth and not user.enabled and user.sam
         ),
     }
+
+    if collection.adpeas is not None:
+        adpeas = collection.adpeas
+        findings.adpeas = adpeas.to_dict()
+        findings.stats["adpeas_findings"] = int(adpeas.severity_counts.get("Finding", 0))
+        findings.stats["adpeas_hints"] = int(adpeas.severity_counts.get("Hint", 0))
+        if not adpeas.complete:
+            completed = ", ".join(adpeas.completed_modules) or "none"
+            notes.append(
+                f"The adPEAS scan did not complete (completed modules: {completed}); its findings are partial."
+            )
 
     # Collection caveats that affect how paths should be read
     options = collection.options or {}

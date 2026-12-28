@@ -44,3 +44,16 @@ max_paths: 20
 # Logging
 verbose: false
 debug: false
+
+# Optional adPEAS integration (Windows only; adPEAS has its own license)
+# adpeas: false
+# adpeas_script: "C:\\tools\\adPEAS\\adPEAS_min.ps1"
+# adpeas_windows_auth: false
+# adpeas_opsec: false
+# adpeas_no_secrets: false
+# adpeas_modules: "Domain,Creds,Rights,Delegation,ADCS,Accounts,GPO,Computer,Application"
+# adpeas_exclude_modules: "Shares,Bloodhound"
+# adpeas_scan_timeout: 3600
+# adpeas_include_privileged: false
+# adpeas_inactive_days: 90
+# tools_dir: "C:\\Users\\you\\.activehunt\\tools\\adPEAS"

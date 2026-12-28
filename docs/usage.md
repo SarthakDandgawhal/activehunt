@@ -68,6 +68,13 @@ activehunt collect --dc dc01.corp.local -d corp.local -u alice --ask-password -o
 | `--max-paths N` | Maximum paths in the report, default 20 |
 | `--start LIST` | Comma-separated starting principals for path search |
 | `--target LIST` | Comma-separated target principals |
+| `--adpeas` | Also run adPEAS locally (Windows only) and add it to the reports |
+| `--adpeas-script PATH` | adPEAS script to use (default: search the tools directory) |
+| `--adpeas-windows-auth` | Run adPEAS with the current Windows logon instead of the supplied credentials |
+| `--adpeas-opsec` / `--adpeas-no-secrets` | Pass `-OPSEC` / `-NoSecrets` to adPEAS |
+| `--adpeas-modules LIST` / `--adpeas-exclude-modules LIST` | adPEAS module selection (default excludes `Shares,Bloodhound`) |
+| `--adpeas-scan-timeout SECONDS` | adPEAS run timeout, default 3600 |
+| `--tools-dir DIR` | Directory for fetched adPEAS copies |
 
 `--start` and `--target` accept a SID, sAMAccountName, `DOMAIN\name`, UPN, domain name, OU name, or GPO display name. Without `--start`, the search uses every enabled, non-privileged user. Without `--target`, it uses the high-value nodes described in the README.
 
@@ -131,6 +138,48 @@ The SPN label in the hash has `:` replaced by `~`, which is the convention Hashc
 
 If every request fails, the command exits `1`; partial success exits `0` and lists each failure.
 
+## adpeas
+
+Runs the external [adPEAS](https://github.com/61106960/adPEAS) PowerShell assessment on a Windows host and folds its results into a collection. adPEAS is not bundled and has its own source-available license; paid engagements and other commercial use need a commercial license from Sekurity GmbH. The full guide, license summary, and security notes are in [adpeas.md](adpeas.md).
+
+```powershell
+activehunt adpeas fetch --accept-license
+activehunt adpeas run --dc dc01.corp.local -d corp.local -u alice --ask-password --merge-collection out\collection.json
+activehunt adpeas run -d corp.local --windows-auth --script C:\tools\adPEAS\adPEAS_min.ps1 -o out\adpeas
+```
+
+### activehunt adpeas fetch
+
+| Option | Meaning |
+| --- | --- |
+| `--accept-license` | Required; confirms you have read the adPEAS license and will comply with it |
+| `--tools-dir DIR` | Storage directory, default `~/.activehunt/tools/adPEAS` |
+| `--ref REF` | Tag, branch, or commit to download, default `v2.16.2` |
+| `--script NAME` | `adPEAS_min.ps1` (default), `adPEAS.ps1`, or `adPEAS_ultra.ps1` |
+| `--force` | Download again even if a copy is already present |
+
+### activehunt adpeas run
+
+Accepts the shared connection and credential flags, plus:
+
+| Option | Meaning |
+| --- | --- |
+| `--windows-auth` | Use the current Windows logon; no username, password, or `--dc` needed |
+| `--script PATH` | adPEAS script to use instead of searching the tools directory |
+| `--tools-dir DIR` | Tools directory to search |
+| `-o, --output-dir DIR` | Artifact directory, default `activehunt-out/adpeas` |
+| `--modules LIST` / `--exclude-modules LIST` | Modules to run or skip; default excludes `Shares,Bloodhound` |
+| `--opsec` | Pass `-OPSEC` (domain controllers only, no ticket requests) |
+| `--no-secrets` | Pass `-NoSecrets` (withhold recovered secrets in adPEAS output) |
+| `--include-privileged` | Pass `-IncludePrivileged` |
+| `--inactive-days N` | Inactive-account threshold, default 90 |
+| `--scan-timeout SECONDS` | Run timeout, default 3600 |
+| `--merge-collection PATH` | Attach the parsed result to a collection and regenerate its reports |
+
+Credentials reach adPEAS through environment variables on the child PowerShell process, never on the command line: password (`AH_ADPEAS_PASSWORD`, converted to a SecureString in the wrapper), NT hash (`AH_ADPEAS_NTHASH`), AES256/AES128 key (`AH_ADPEAS_AES256` / `AH_ADPEAS_AES128`), or Windows integrated auth. A ccache is rejected with a clear error; use `--windows-auth` or another credential type.
+
+Artifacts: `adpeas_report.html`, `adpeas_report.json`, `adpeas_report.txt`, `adpeas_console.txt`, `adpeas_stderr.txt`, `run_adpeas.ps1`, and `adpeas_summary.json`.
+
 ## paths
 
 Offline analysis of a saved collection.
@@ -191,6 +240,17 @@ Pass `--config config.yaml` to any command. Keys use the same names as the long 
 | `max_paths` | int | collect, paths, report | Path limit |
 | `start` | string or list | collect, paths, report | Starting principals |
 | `targets` | string or list | collect, paths, report | Target principals |
+| `adpeas` | bool | collect | Enable adPEAS during `collect` |
+| `adpeas_script` | string | collect, adpeas run | Path to the adPEAS script |
+| `adpeas_windows_auth` | bool | collect, adpeas run | Use the current Windows logon for adPEAS |
+| `adpeas_opsec` | bool | collect, adpeas run | Pass `-OPSEC` |
+| `adpeas_no_secrets` | bool | collect, adpeas run | Pass `-NoSecrets` |
+| `adpeas_modules` | string or list | collect, adpeas run | Modules to run |
+| `adpeas_exclude_modules` | string or list | collect, adpeas run | Modules to skip |
+| `adpeas_scan_timeout` | int | collect, adpeas run | adPEAS run timeout in seconds |
+| `adpeas_include_privileged` | bool | collect, adpeas run | Pass `-IncludePrivileged` |
+| `adpeas_inactive_days` | int | collect, adpeas run | Inactive-account threshold |
+| `tools_dir` | string | collect, adpeas fetch/run | Tools directory for fetched adPEAS copies |
 | `verbose` | bool | all | Verbose logging |
 | `debug` | bool | all | Debug logging |
 
@@ -238,6 +298,22 @@ Hosts where the account lacks admin rights show up in `collection.json` under `e
 activehunt roast --dc dc01.corp.local -d corp.local -u alice --ask-password --from-collection out-full/collection.json --mode all -o out-full
 ```
 
+### adPEAS on a Windows host
+
+Run it during collection:
+
+```powershell
+activehunt collect --dc dc01.corp.local -d corp.local -u alice --ask-password --adpeas --adpeas-opsec -o out
+```
+
+Or against an existing collection, using the current Windows logon:
+
+```powershell
+activehunt adpeas run -d corp.local --windows-auth --merge-collection out\collection.json
+```
+
+The merge rewrites `collection.json`, `findings.json`, `report.md`, and `report.html` next to the collection and leaves the BloodHound export untouched. See [adpeas.md](adpeas.md) for module selection, `--no-secrets`, and license terms.
+
 ### Re-running path analysis with a specific foothold
 
 ```bash
@@ -267,6 +343,11 @@ BloodHound CE uses a different collector schema (version 6, local groups as obje
 | `report.html` | Self-contained report with inline CSS and SVG path diagrams |
 | `bloodhound/*.json` | BloodHound v5 payloads |
 | `bloodhound/bloodhound_<DOMAIN>_<timestamp>.zip` | The same payloads zipped for import |
+| `adpeas/adpeas_report.html` | adPEAS's own interactive report (with `--adpeas` or `adpeas run`) |
+| `adpeas/adpeas_report.json` | Raw adPEAS JSON export (CacheVersion 1) |
+| `adpeas/adpeas_report.txt` | adPEAS text report |
+| `adpeas/adpeas_console.txt`, `adpeas_stderr.txt` | Console transcript and PowerShell error stream |
+| `adpeas/adpeas_summary.json` | Parsed adPEAS summary written by `adpeas run` |
 | `hashes/kerberoast.txt` | Hashcat-format TGS hashes |
 | `hashes/asrep.txt` | Hashcat-format AS-REP hashes |
 | `hashes/roast_results.json` | Per-request status, errors, encryption types |
@@ -277,5 +358,6 @@ Passwords, hashes, AES keys, and ccache paths are never written to any output fi
 
 - **Summary cards** count enabled users, computers, Kerberoastable accounts, AS-REP accounts, attack paths, and ACL entries. Cards turn red when a privileged account is roastable.
 - **Attack paths** are ordered by hop count. Each start appears once with its shortest path to the nearest high-value target. The arrow label is the edge name from the table in the README.
+- **adPEAS assessment** (when adPEAS ran) shows the module table with Finding/Hint/Note/Secure/Standard counts and the first 25 Finding and Hint rows. The complete list is in `adpeas/adpeas_report.html` and `adpeas/adpeas_report.json`.
 - **Collection notes** state which data was not collected in this run (sessions, local admins, ACLs) and what that hides. Read them before concluding a path is absent.
 - **Recommendations** are generated from the findings: privileged roastable accounts first, then pre-authentication, delegation, DCSync, RBCD, path-breaking, LAPS, and logging.

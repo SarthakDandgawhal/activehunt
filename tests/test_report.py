@@ -4,7 +4,7 @@ from activehunt.models import Collection, Domain
 from activehunt.report import build_recommendations, md_table, render_markdown
 from activehunt.report_html import render_html, render_path_svg
 
-from conftest import SID_DOMAIN_ADMINS, SID_SVC_SQL
+from conftest import SID_DOMAIN_ADMINS, SID_SVC_SQL, make_adpeas_report
 
 
 def test_markdown_report_contains_all_sections(collection):
@@ -128,3 +128,64 @@ def test_recommendations_cover_findings(collection):
     findings2 = analyze(collection).findings
     text2 = " ".join(build_recommendations(findings2))
     assert "privileged account(s) have SPNs" in text2
+
+
+# -- adPEAS integration ------------------------------------------------
+def test_markdown_report_includes_adpeas_section(collection):
+    collection.adpeas = make_adpeas_report()
+    findings = analyze(collection).findings
+    markdown = render_markdown(collection, findings)
+    expected = [
+        "- **adPEAS 2.16.2:** 6 finding(s), 4 hint(s), 20 note(s); complete.",
+        "## adPEAS assessment",
+        "adPEAS 2.16.2; domain corp.local; server dc01.corp.local; scan started 2026-12-28T11:50:00Z; complete.",
+        "Modules completed: Domain, Creds, Rights, Delegation, ADCS, Accounts, GPO, Computer, Application.",
+        "| ADCS | 2 | 1 | 2 | 0 | 1 | 6 |",
+        "| Rights | 2 | 2 | 11 | 1 | 3 | 19 |",
+        "### adPEAS findings and hints",
+        "Certificate template allows requester-supplied SAN (ESC1)",
+        "CORP\\Helpdesk",
+        "Showing 5 of 10 finding/hint row(s).",
+        "`adpeas/adpeas_report.html` (interactive HTML)",
+        "adPEAS reported 6 finding(s) and 4 hint(s)",
+    ]
+    for needle in expected:
+        assert needle in markdown, f"missing in markdown report: {needle!r}"
+
+
+def test_html_report_includes_adpeas_section(collection):
+    collection.adpeas = make_adpeas_report()
+    findings = analyze(collection).findings
+    html = render_html(collection, findings)
+    for needle in [
+        "adPEAS assessment",
+        "adPEAS 2.16.2",
+        "6 finding(s)",
+        "4 hint(s)",
+        "Certificate template allows requester-supplied SAN (ESC1)",
+        "CORP\\Helpdesk",
+        "Showing 5 of 10 finding/hint row(s)",
+        "adpeas/adpeas_report.html",
+        "badge-red",
+        "badge-amber",
+    ]:
+        assert needle in html, f"missing in html report: {needle!r}"
+    assert 'src="http' not in html and 'href="http' not in html and "<script" not in html
+
+
+def test_html_report_escapes_adpeas_text(collection):
+    report = make_adpeas_report()
+    report.highlights[0].text = 'Template <script>alert("adpeas")</script> & "quoted"'
+    report.highlights[0].subject = "<img src=x onerror=alert(1)>"
+    collection.adpeas = report
+    findings = analyze(collection).findings
+    html = render_html(collection, findings)
+    assert "<script>alert" not in html
+    assert "<img src=x" not in html
+    assert "&lt;script&gt;alert(&quot;adpeas&quot;)&lt;/script&gt;" in html
+
+
+def test_reports_without_adpeas_have_no_adpeas_section(collection):
+    findings = analyze(collection).findings
+    assert "adPEAS assessment" not in render_markdown(collection, findings)
+    assert "adPEAS assessment" not in render_html(collection, findings)

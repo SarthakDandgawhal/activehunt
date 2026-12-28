@@ -10,12 +10,24 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .adpeas import (
+    ADPEAS_LICENSE_URL,
+    ADPEAS_REPO_URL,
+    DEFAULT_SCRIPT,
+    PINNED_TAG,
+    SCRIPT_CHOICES,
+    ensure_platform,
+    fetch_adpeas,
+    locate_adpeas,
+    options_from_auth,
+    run_adpeas,
+)
 from .analysis import analyze
 from .bloodhound import export_bloodhound
 from .collector import Collector, CollectOptions
-from .config import build_auth, load_config, resolve_bool, resolve_option
+from .config import AuthConfig, build_auth, load_config, resolve_bool, resolve_option
 from .doctor import run_doctor
-from .errors import ActiveHuntError
+from .errors import ActiveHuntError, ConfigurationError
 from .kerberos import roast, write_hash_files
 from .ldap_client import LDAPClient
 from .logging_setup import setup_logging
@@ -25,7 +37,7 @@ from .report_html import render_html
 from .sessions import enumerate_remote
 from .storage import load_collection, save_collection, save_findings
 from .ui import Console
-from .util import parse_csv
+from .util import parse_csv, truncate
 
 DEFAULT_OUTPUT_DIR = "activehunt-out"
 EPILOG = "Use ActiveHunt only against systems you own or have explicit written authorization to assess."
@@ -83,6 +95,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-paths", type=int, help="maximum number of attack paths to report (default: 20)")
     p.add_argument("--start", help="comma-separated starting principals for path search (default: all enabled users)")
     p.add_argument("--target", dest="targets", help="comma-separated target principals (default: high-value targets)")
+    p.add_argument("--adpeas", action="store_true", default=None, help="also run adPEAS locally (Windows only) and add its findings to the reports")
+    p.add_argument("--adpeas-script", metavar="PATH", help="path to adPEAS_min.ps1 (default: search the tools directory)")
+    p.add_argument("--adpeas-windows-auth", action="store_true", default=None, help="run adPEAS with the current Windows logon instead of the supplied credentials")
+    p.add_argument("--adpeas-opsec", action="store_true", default=None, help="pass -OPSEC to adPEAS (domain controllers only, no ticket requests)")
+    p.add_argument("--adpeas-no-secrets", action="store_true", default=None, help="pass -NoSecrets to adPEAS (withhold recovered secrets in its output)")
+    p.add_argument("--adpeas-modules", help="comma-separated adPEAS modules to run (default: all assessment modules)")
+    p.add_argument("--adpeas-exclude-modules", help="comma-separated adPEAS modules to skip (default: Shares,Bloodhound)")
+    p.add_argument("--adpeas-scan-timeout", type=int, help="adPEAS run timeout in seconds (default: 3600)")
+    p.add_argument("--tools-dir", help="directory for fetched adPEAS copies (default: ~/.activehunt/tools/adPEAS)")
 
     # enum
     p = sub.add_parser("enum", help="enumerate LDAP objects and ACLs only (no BloodHound export, no remote hosts)")
@@ -125,6 +146,34 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dc-ip", help="IP to probe when --dc is not resolvable")
     p.add_argument("-d", "--domain", help="domain name to display")
     add_common_arguments(p)
+
+    # adpeas
+    p = sub.add_parser("adpeas", help="fetch and run the external adPEAS PowerShell assessment (Windows only)")
+    adpeas_sub = p.add_subparsers(dest="adpeas_command", metavar="action")
+
+    pf = adpeas_sub.add_parser("fetch", help="download a pinned adPEAS copy from the upstream repository")
+    pf.add_argument("--accept-license", action="store_true", default=False, help="confirm you have read the adPEAS license and will comply with it")
+    pf.add_argument("--tools-dir", help="directory for fetched adPEAS copies (default: ~/.activehunt/tools/adPEAS)")
+    pf.add_argument("--ref", default=PINNED_TAG, help=f"adPEAS tag, branch, or commit to download (default: {PINNED_TAG})")
+    pf.add_argument("--script", choices=list(SCRIPT_CHOICES), default=DEFAULT_SCRIPT, help=f"upstream build to fetch (default: {DEFAULT_SCRIPT})")
+    pf.add_argument("--force", action="store_true", default=False, help="download again even if a copy is already present")
+    add_common_arguments(pf)
+
+    pr = adpeas_sub.add_parser("run", help="run adPEAS on this Windows host, parse its JSON export, and optionally merge it into a collection")
+    add_auth_arguments(pr)
+    add_common_arguments(pr)
+    pr.add_argument("--windows-auth", action="store_true", default=None, help="use the current Windows logon (no username or password needed)")
+    pr.add_argument("--script", metavar="PATH", help="path to adPEAS_min.ps1 (default: search the tools directory and current directory)")
+    pr.add_argument("--tools-dir", help="directory for fetched adPEAS copies")
+    pr.add_argument("-o", "--output-dir", help="directory for adPEAS artifacts (default: activehunt-out/adpeas)")
+    pr.add_argument("--modules", help="comma-separated adPEAS modules to run (default: all assessment modules)")
+    pr.add_argument("--exclude-modules", dest="exclude_modules", help="comma-separated adPEAS modules to skip (default: Shares,Bloodhound)")
+    pr.add_argument("--opsec", action="store_true", default=None, help="pass -OPSEC to adPEAS (domain controllers only, no ticket requests)")
+    pr.add_argument("--no-secrets", dest="no_secrets", action="store_true", default=None, help="pass -NoSecrets to adPEAS (withhold recovered secrets in its output)")
+    pr.add_argument("--include-privileged", action="store_true", default=None, help="pass -IncludePrivileged to adPEAS")
+    pr.add_argument("--inactive-days", type=int, help="adPEAS inactive-account threshold in days (default: 90)")
+    pr.add_argument("--scan-timeout", type=int, help="adPEAS run timeout in seconds (default: 3600)")
+    pr.add_argument("--merge-collection", metavar="PATH", help="attach the adPEAS report to a saved collection and regenerate its reports")
 
     return parser
 
@@ -183,6 +232,38 @@ def cmd_collect(args: argparse.Namespace, cfg: dict[str, Any], console: Console)
     starts = parse_csv(resolve_option(args, cfg, "start", None))
     targets = parse_csv(resolve_option(args, cfg, "targets", None))
 
+    adpeas_enabled = resolve_bool(args, cfg, "adpeas", False)
+    adpeas_context: dict[str, Any] | None = None
+    if adpeas_enabled:
+        # Preflight before touching the domain so missing tools or unsupported
+        # credential types fail immediately.
+        ensure_platform()
+        adpeas_script = locate_adpeas(
+            script=resolve_option(args, cfg, "adpeas_script", None) or cfg.get("adpeas_script"),
+            tools_dir=resolve_option(args, cfg, "tools_dir", None),
+        )
+        if adpeas_script is None:
+            raise ConfigurationError(
+                "--adpeas needs an adPEAS script: run `activehunt adpeas fetch --accept-license` first, "
+                "or pass --adpeas-script PATH"
+            )
+        adpeas_options, adpeas_secrets = options_from_auth(
+            auth,
+            windows_auth=resolve_bool(args, cfg, "adpeas_windows_auth", False),
+            modules=resolve_option(args, cfg, "adpeas_modules", None),
+            exclude_modules=resolve_option(args, cfg, "adpeas_exclude_modules", None),
+            opsec=resolve_bool(args, cfg, "adpeas_opsec", False),
+            no_secrets=resolve_bool(args, cfg, "adpeas_no_secrets", False),
+            include_privileged=resolve_bool(args, cfg, "adpeas_include_privileged", False),
+            inactive_days=int(resolve_option(args, cfg, "adpeas_inactive_days", 90) or 90),
+        )
+        adpeas_context = {
+            "script": adpeas_script,
+            "options": adpeas_options,
+            "secrets": adpeas_secrets,
+            "timeout": int(resolve_option(args, cfg, "adpeas_scan_timeout", 3600) or 3600),
+        }
+
     console.step(f"Collecting {auth.domain.upper()} from {auth.dc} as {auth.domain}\\{auth.username} ({auth.auth_mode()})")
     ldap = LDAPClient(auth)
     ldap.connect()
@@ -209,7 +290,25 @@ def cmd_collect(args: argparse.Namespace, cfg: dict[str, Any], console: Console)
             progress=_progress,
         )
 
+    if adpeas_context is not None:
+        adpeas_options = adpeas_context["options"]
+        console.step(
+            f"Running adPEAS against {adpeas_options.domain} ({adpeas_options.auth_mode} auth); "
+            "this can take several minutes"
+        )
+        collection.adpeas = run_adpeas(
+            adpeas_context["script"],
+            out_dir / "adpeas",
+            adpeas_options,
+            adpeas_context["secrets"],
+            scan_timeout=adpeas_context["timeout"],
+            progress=console.detail,
+        )
+        _print_adpeas_summary(console, collection.adpeas)
+
     _stamp_collection(collection, auth, options)
+    if adpeas_enabled:
+        collection.options["adpeas"] = True
     collection_path = save_collection(collection, out_dir)
     console.success(f"Saved collection for {len(collection.users)} users / {len(collection.groups)} groups / {len(collection.computers)} computers")
 
@@ -230,6 +329,8 @@ def cmd_collect(args: argparse.Namespace, cfg: dict[str, Any], console: Console)
         "Markdown report": str(md_path),
         "HTML report": str(html_path),
     }
+    if collection.adpeas is not None:
+        outputs["adPEAS report"] = str(out_dir / "adpeas" / collection.adpeas.artifacts.get("html", "adpeas_report.html"))
     print_console_summary(console, collection, analysis.findings, outputs)
     if collection.errors:
         console.warn(f"{len(collection.errors)} non-fatal collection error(s) recorded; see collection.json")
@@ -348,6 +449,152 @@ def cmd_report(args: argparse.Namespace, cfg: dict[str, Any], console: Console) 
     return 0
 
 
+def _print_adpeas_summary(console: Console, report: Any) -> None:
+    counts = report.severity_counts or {}
+    console.heading("adPEAS summary")
+    console.line(
+        f"  adPEAS {report.tool_version or 'unknown'} | domain {report.domain or 'unknown'} | "
+        f"{counts.get('Finding', 0)} finding(s), {counts.get('Hint', 0)} hint(s), {counts.get('Note', 0)} note(s), "
+        f"{counts.get('Secure', 0)} secure | complete: {'yes' if report.complete else 'no'}"
+    )
+    if report.highlights:
+        rows = [
+            [item.severity, item.category, item.check, item.subject or "-", truncate(item.text, 70)]
+            for item in report.highlights[:10]
+        ]
+        console.table(["Severity", "Module", "Check", "Subject", "Detail"], rows)
+        if report.highlight_count > 10:
+            console.detail(f"  ... {report.highlight_count - 10} more finding/hint row(s) in adpeas_report.html")
+    for note in report.notes:
+        console.detail(f"  {note}")
+
+
+def cmd_adpeas_fetch(args: argparse.Namespace, cfg: dict[str, Any], console: Console) -> int:
+    tools_dir = args.tools_dir or cfg.get("tools_dir")
+    console.step(f"Fetching adPEAS {args.ref} ({args.script}) from {ADPEAS_REPO_URL}")
+    meta = fetch_adpeas(
+        tools_dir=tools_dir,
+        ref=args.ref,
+        script=args.script,
+        accept_license=bool(args.accept_license),
+        force=bool(args.force),
+    )
+    if meta.get("cached"):
+        console.success(f"adPEAS already present: {meta['path']}")
+    else:
+        console.success(f"adPEAS saved to {meta['path']}")
+        if meta.get("sha256"):
+            console.line(f"  sha256: {meta['sha256']}")
+    console.detail(f"adPEAS is source-available under its own license: {ADPEAS_LICENSE_URL}")
+    console.detail("Free use covers internal assessments of your own organization, education, and non-commercial research.")
+    console.detail("Paid engagements and other commercial use need a commercial license from Sekurity GmbH.")
+    return 0
+
+
+def _adpeas_setting(args: argparse.Namespace, cfg: dict[str, Any], dest: str, config_key: str, default: Any = None) -> Any:
+    value = getattr(args, dest, None)
+    if value is None:
+        value = cfg.get(config_key, default)
+    return value
+
+
+def cmd_adpeas_run(args: argparse.Namespace, cfg: dict[str, Any], console: Console) -> int:
+    windows_auth = bool(_adpeas_setting(args, cfg, "windows_auth", "adpeas_windows_auth", False))
+    if windows_auth:
+        domain = str(resolve_option(args, cfg, "domain", "") or "").strip()
+        dc = str(resolve_option(args, cfg, "dc", "") or "").strip()
+        auth = AuthConfig(
+            dc=dc,
+            domain=domain,
+            username=str(resolve_option(args, cfg, "username", "") or "").strip(),
+            ldaps=resolve_bool(args, cfg, "ldaps", False),
+            timeout=int(resolve_option(args, cfg, "timeout", 30) or 30),
+        )
+    else:
+        auth = build_auth(args, cfg)
+
+    modules = _adpeas_setting(args, cfg, "modules", "adpeas_modules", None)
+    exclude_modules = _adpeas_setting(args, cfg, "exclude_modules", "adpeas_exclude_modules", None)
+
+    options, secrets = options_from_auth(
+        auth,
+        windows_auth=windows_auth,
+        modules=modules,
+        exclude_modules=exclude_modules,
+        opsec=bool(_adpeas_setting(args, cfg, "opsec", "adpeas_opsec", False)),
+        no_secrets=bool(_adpeas_setting(args, cfg, "no_secrets", "adpeas_no_secrets", False)),
+        include_privileged=bool(_adpeas_setting(args, cfg, "include_privileged", "adpeas_include_privileged", False)),
+        inactive_days=int(_adpeas_setting(args, cfg, "inactive_days", "adpeas_inactive_days", 90) or 90),
+    )
+    script = locate_adpeas(
+        script=_adpeas_setting(args, cfg, "script", "adpeas_script", None),
+        tools_dir=args.tools_dir or cfg.get("tools_dir"),
+    )
+    if script is None:
+        raise ConfigurationError(
+            "adPEAS script not found: run `activehunt adpeas fetch --accept-license` first, or pass --script PATH"
+        )
+
+    merge_path = getattr(args, "merge_collection", None)
+    if args.output_dir:
+        out_dir = Path(args.output_dir)
+    elif merge_path:
+        source = Path(merge_path)
+        base_dir = source if source.is_dir() else source.parent
+        out_dir = base_dir / "adpeas"
+    else:
+        out_dir = _output_dir(args, cfg) / "adpeas"
+    scan_timeout = int(_adpeas_setting(args, cfg, "scan_timeout", "adpeas_scan_timeout", 3600) or 3600)
+
+    console.step(
+        f"Running adPEAS against {options.domain} ({options.auth_mode} auth) on "
+        f"{options.server or 'domain controllers'}; this can take several minutes"
+    )
+    report = run_adpeas(script, out_dir, options, secrets, scan_timeout=scan_timeout, progress=console.detail)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = out_dir / "adpeas_summary.json"
+    summary_path.write_text(json.dumps(report.to_dict(), indent=2) + "\n", encoding="utf-8")
+    _print_adpeas_summary(console, report)
+
+    outputs: dict[str, str] = {"adPEAS directory": str(out_dir), "Parsed summary": str(summary_path)}
+    if merge_path:
+        collection = load_collection(merge_path)
+        collection.adpeas = report
+        collection.options = {**(collection.options or {}), "adpeas": True}
+        source = Path(merge_path)
+        collection_dir = source if source.is_dir() else source.parent
+        collection_path = save_collection(collection, collection_dir)
+        analysis = analyze(collection)
+        findings_path = save_findings(analysis.findings, collection_dir)
+        md_path = collection_dir / "report.md"
+        html_path = collection_dir / "report.html"
+        md_path.write_text(render_markdown(collection, analysis.findings), encoding="utf-8")
+        html_path.write_text(render_html(collection, analysis.findings), encoding="utf-8")
+        console.success(f"Attached adPEAS results to {collection_path} and regenerated the reports")
+        outputs.update(
+            {
+                "Collection": str(collection_path),
+                "Findings": str(findings_path),
+                "Markdown report": str(md_path),
+                "HTML report": str(html_path),
+            }
+        )
+    console.heading("Output files")
+    for label, path in outputs.items():
+        console.line(f"  {label}: {path}")
+    return 0
+
+
+def cmd_adpeas(args: argparse.Namespace, cfg: dict[str, Any], console: Console) -> int:
+    action = getattr(args, "adpeas_command", None)
+    if action == "fetch":
+        return cmd_adpeas_fetch(args, cfg, console)
+    if action == "run":
+        return cmd_adpeas_run(args, cfg, console)
+    console.error("choose an adpeas action: fetch or run (for example: activehunt adpeas fetch --accept-license)")
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -371,6 +618,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_paths(args, cfg, console)
         if args.command == "report":
             return cmd_report(args, cfg, console)
+        if args.command == "adpeas":
+            return cmd_adpeas(args, cfg, console)
         parser.print_help()
         return 2
     except ActiveHuntError as exc:

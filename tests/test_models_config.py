@@ -21,6 +21,8 @@ from conftest import (
     SID_DOMAIN_ADMINS,
     SID_JDOE,
     SID_WS01,
+    make_adpeas_report,
+    make_collection,
 )
 
 NT_HASH = "31d6cfe0d16ae931b73c59d7e0c089c0"
@@ -188,3 +190,43 @@ def test_load_config(tmp_path):
 
     with pytest.raises(ConfigurationError, match="not found"):
         load_config(tmp_path / "missing.yaml")
+
+
+def test_collection_round_trip_with_adpeas(collection):
+    collection.adpeas = make_adpeas_report()
+    payload = collection.to_dict()
+    restored = Collection.from_dict(json.loads(json.dumps(payload)))
+    assert restored.to_dict() == payload
+    assert restored.adpeas is not None
+    assert restored.adpeas.tool_version == "2.16.2"
+    assert restored.adpeas.severity_counts["Finding"] == 6
+    assert restored.adpeas.highlights[0].subject == "CORP\\CorpWebServer"
+    assert restored.adpeas.artifacts["html"] == "adpeas_report.html"
+
+
+def test_collection_from_dict_without_adpeas():
+    data = make_collection().to_dict()
+    data.pop("adpeas", None)
+    restored = Collection.from_dict(data)
+    assert restored.adpeas is None
+
+
+def test_load_config_accepts_adpeas_keys(tmp_path):
+    path = tmp_path / "adpeas.yaml"
+    path.write_text(
+        "adpeas: true\n"
+        "adpeas_script: /opt/adPEAS_min.ps1\n"
+        "adpeas_windows_auth: true\n"
+        "adpeas_opsec: true\n"
+        "adpeas_no_secrets: true\n"
+        "adpeas_modules: Creds,Rights\n"
+        "adpeas_exclude_modules: Shares\n"
+        "adpeas_scan_timeout: 900\n"
+        "tools_dir: /opt/adpeas-tools\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg["adpeas"] is True
+    assert cfg["adpeas_modules"] == "Creds,Rights"
+    assert cfg["adpeas_scan_timeout"] == 900
+    assert cfg["tools_dir"] == "/opt/adpeas-tools"

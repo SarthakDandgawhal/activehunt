@@ -27,8 +27,23 @@ Knowing what the tool sends helps you explain it to a SOC or a change board.
 | Kerberos roasting | Kerberos 88 | TGS-REQ per SPN of enabled accounts; pre-authentication-free AS-REQ for accounts with pre-authentication disabled | No |
 | Session collection (`--sessions`) | SMB 445, `\srvsvc`, `\wkssvc` | `NetrSessionEnum`, `NetrWkstaUserEnum` | No |
 | Local admins (`--local-admins`) | SMB 445, `\samr` | `SamrGetMembersInAlias` on alias 544 | No |
+| adPEAS (`adpeas run`, `collect --adpeas`) | LDAP, Kerberos, SMB, HTTP/HTTPS | Third-party assessment script run locally on Windows; see below | No |
 
 It does not modify directory objects, change passwords, add members, write ACLs, execute commands on remote hosts, dump credentials from memory, crack hashes, or install anything on a target. `roast` produces crackable material; cracking is left to you and your tooling, within whatever the engagement allows.
+
+### adPEAS (optional)
+
+When you run `adpeas run` or `collect --adpeas`, ActiveHunt executes the third-party adPEAS PowerShell script on the local Windows host. adPEAS is not covered by ActiveHunt's MIT license; it is source-available, and commercial use (including paid client engagements) requires a commercial license from Sekurity GmbH. See [adpeas.md](adpeas.md).
+
+What adPEAS does on the wire depends on the modules and flags:
+
+- LDAP/LDAPS to domain controllers, Kerberos, and SMB to SYSVOL and NETLOGON (default modules).
+- Kerberos ticket requests for Kerberoastable and AS-REP roastable accounts (skipped with `--opsec` or `--no-secrets`).
+- HTTP/HTTPS probes to ADCS web-enrollment endpoints and Exchange web services (skipped with `--opsec`).
+- With the `Shares` module (not enabled by default), SMB connections to every Windows computer in the domain.
+- With the `Bloodhound` module (not enabled by default), directory collection for BloodHound CE.
+
+ActiveHunt calls only adPEAS's assessment entry point (`Invoke-adPEAS`); it never calls adPEAS's AD-modifying functions. adPEAS output (`adpeas_report.json`, `.html`, `.txt`, and the parsed summary in `collection.json`) can contain recovered secrets such as LAPS passwords, gMSA passwords, or credentials found in scripts unless you pass `--no-secrets`. Treat the `adpeas/` directory as sensitive evidence and include it in your cleanup.
 
 Events that defenders will see include 4662 (directory service access) when SACL auditing is enabled on objects, 4768 and 4769 for Kerberos requests, and SMB/RPC connections to member hosts when the remote flags are used. That is expected. If a client wants stealth, that is a different tool and a different conversation.
 

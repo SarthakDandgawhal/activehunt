@@ -164,6 +164,55 @@ class LocalAdmin:
     principal_name: str = ""
 
 
+@dataclass
+class AdPEASFinding:
+    """One actionable row (Finding or Hint) from an adPEAS JSON export."""
+
+    severity: str = ""
+    category: str = ""
+    check: str = ""
+    text: str = ""
+    subject: str = ""
+    finding_id: str = ""
+
+
+@dataclass
+class AdPEASReport:
+    """Summary of an adPEAS run, parsed from its JSON export."""
+
+    tool_version: str = ""
+    domain: str = ""
+    server: str = ""
+    scan_start: str = ""
+    export_date: str = ""
+    complete: bool = True
+    completed_modules: list[str] = field(default_factory=list)
+    finding_count: int = 0
+    severity_counts: dict[str, int] = field(default_factory=dict)
+    category_counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    highlight_count: int = 0
+    highlights: list[AdPEASFinding] = field(default_factory=list)
+    artifacts: dict[str, str] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "AdPEASReport":
+        if not isinstance(data, dict):
+            return cls()
+        payload = dict(data)
+        raw_highlights = payload.pop("highlights", []) or []
+        highlights = [
+            item if isinstance(item, AdPEASFinding) else _build(AdPEASFinding, item)
+            for item in raw_highlights
+        ]
+        names = {f.name for f in fields(cls)}
+        kwargs = {key: value for key, value in payload.items() if key in names}
+        return cls(highlights=highlights, **kwargs)
+
+
 def _build(cls: type, data: Any) -> Any:
     """Build a dataclass from a dict, ignoring unknown keys."""
     if not isinstance(data, dict):
@@ -198,6 +247,7 @@ class Collection:
     sessions: list[Session] = field(default_factory=list)
     local_admins: list[LocalAdmin] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    adpeas: AdPEASReport | None = None
 
     # -- serialization -------------------------------------------------
     def to_dict(self) -> dict[str, Any]:
@@ -222,6 +272,7 @@ class Collection:
             sessions=[_build(Session, item) for item in data.get("sessions") or []],
             local_admins=[_build(LocalAdmin, item) for item in data.get("local_admins") or []],
             errors=list(data.get("errors") or []),
+            adpeas=AdPEASReport.from_dict(data["adpeas"]) if data.get("adpeas") else None,
         )
 
     # -- lookups -------------------------------------------------------

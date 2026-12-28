@@ -21,6 +21,7 @@ ActiveHunt is a small Python package with a linear pipeline: collect, persist, a
 | `acl.py` | Binary security descriptor parsing and right translation |
 | `sessions.py` | SMB/RPC session, interactive logon, and local admin enumeration |
 | `kerberos.py` | Kerberoasting, AS-REP roasting, Hashcat formatting, hash files |
+| `adpeas.py` | Optional adPEAS integration: pinned upstream fetch, PowerShell wrapper generation, run, JSON export parsing |
 | `models.py` | Dataclasses for every object type and the `Collection` container |
 | `graph.py` | Attack graph construction and shortest-path search |
 | `analysis.py` | Findings, privileged closure, path selection, collection notes |
@@ -68,6 +69,8 @@ ActiveHunt is a small Python package with a linear pipeline: collect, persist, a
 ```
 
 `kerberos.py` sits beside this pipeline. `roast` collects only the user list (or loads it from `collection.json`), requests tickets, and writes `hashes/`.
+
+`adpeas.py` is a second side path. On Windows, `adpeas run` or `collect --adpeas` locates the external adPEAS script (fetched beforehand from upstream), runs it through a generated PowerShell wrapper, and stores an `AdPEASReport` on the collection. Analysis and reports then include it.
 
 ## Collection
 
@@ -254,6 +257,41 @@ The module never imports or invokes a cracker. Each request is separated by `--d
 
 Compatibility: BloodHound Legacy 4.2/4.3. BloodHound CE's current collector uses version 6 with `LocalGroups` and other structural changes; that schema is not emitted.
 
+## adPEAS integration
+
+adPEAS (https://github.com/61106960/adPEAS) is a third-party PowerShell assessment tool. It is source-available under its own license: free for internal assessments of your own organization, education, and non-commercial research, with commercial use requiring a commercial license from Sekurity GmbH. Because of that, no adPEAS code is stored in this repository or shipped in the package.
+
+**Fetching.** `adpeas fetch` downloads `adPEAS_min.ps1` (default), `adPEAS.ps1`, or `adPEAS_ultra.ps1` from `raw.githubusercontent.com/61106960/adPEAS/<ref>/` with `ref` defaulting to the pinned tag `v2.16.2` (commit `26c5605`). `--accept-license` is mandatory. The download is rejected if it is smaller than 500 KB or lacks the `Invoke-adPEAS` marker, written atomically, and recorded in `meta.json` with SHA-256 and size. The upstream license text is saved next to it as `LICENSE.adPEAS.md`. Existing copies are reused unless `--force` is given.
+
+**Locating.** `locate_adpeas()` checks, in order: an explicit `--script` path (missing path is an error), `ACTIVEHUNT_ADPEAS_SCRIPT`, the tools directory (`~/.activehunt/tools/adPEAS/<ref>/` then a recursive search), and finally the current directory (`adPEAS/adPEAS_min.ps1`, `adPEAS.ps1`, and similar).
+
+**Running.** `ensure_platform()` requires `os.name == "nt"` and a `powershell.exe` (or `pwsh`) on `PATH`, so Linux and macOS fail before any domain traffic. `run_adpeas()` generates `run_adpeas.ps1` (UTF-8 with BOM so Windows PowerShell 5.1 reads Unicode paths correctly) and starts `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File run_adpeas.ps1`.
+
+The wrapper imports the adPEAS module and calls `Invoke-adPEAS` with `-Outputfile`, `-Format All`, `-NoColor`, `-UTC`, `-InactiveDays`, plus optional `-Module`, `-ExcludeModule`, `-OPSEC`, `-NoSecrets`, `-IncludePrivileged`, `-UseLDAPS`, and `-TimeoutSeconds`. Authentication:
+
+| ActiveHunt credentials | Wrapper calls | Secrets (child environment only) |
+| --- | --- | --- |
+| `--windows-auth` | `Invoke-adPEAS -UseWindowsAuth` | none |
+| password | `Invoke-adPEAS -Username -Password <SecureString>` | `AH_ADPEAS_USERNAME`, `AH_ADPEAS_PASSWORD` |
+| NT hash | `Connect-adPEAS -NTHash`, then `Invoke-adPEAS @common` | `AH_ADPEAS_USERNAME`, `AH_ADPEAS_NTHASH` |
+| AES256 / AES128 | `Connect-adPEAS -AES256Key` / `-AES128Key`, then `Invoke-adPEAS @common` | `AH_ADPEAS_USERNAME`, `AH_ADPEAS_AES256` or `AH_ADPEAS_AES128` |
+
+A ccache cannot be used with adPEAS and is rejected during option building. The password is turned into a SecureString inside the wrapper (`ConvertTo-SecureString -String $env:AH_ADPEAS_PASSWORD -AsPlainText -Force`). No secret appears in the wrapper or on the PowerShell command line. The `AH_ADPEAS_*` variables are injected into the child process environment only; the parent environment is untouched. Hash/key modes explicitly `Disconnect-adPEAS` in a `finally` block. ActiveHunt calls only the assessment entry point, never adPEAS's AD-modifying functions.
+
+`run_adpeas()` captures stdout/stderr (decoded as UTF-8, UTF-16LE, or mbcs), writes `adpeas_console.txt` and `adpeas_stderr.txt`, enforces `--scan-timeout` (default 3600 s), and requires exit code 0 plus `adpeas_report.json`. Failures include the tail of the error stream in the exception message.
+
+**Parsing.** `parse_adpeas_report()` reads the JSON export. It requires `CacheVersion == 1`; a missing or different version is rejected with a clear error. Top-level fields map to `AdPEASReport`: `adPEASVersion`, `Domain`, `Server`, `ScanStart`, `ExportDate`, `Complete` (absent means true), `CompletedModules`, `FindingCount`. Each row of `Findings` contributes to `severity_counts` (Finding, Hint, Note, Secure, Standard, plus any unknown severity seen) and `category_counts[category][severity]` with a `total`. Rows with severity `Finding` or `Hint` become highlights:
+
+- `subject`: first scalar found in `ObjectProperties` among `samaccountname`, `userprincipalname`, `name`, `cn`, `displayname`, `dn`, `distinguishedname`, `objectid`, `objectguid`; falls back to the `Key` of KeyValue rows.
+- `text`: `Text`, or `"Key: Value"` when `Text` is empty.
+- `check`: `CheckTitle`, falling back to `CheckName`.
+
+Highlights are sorted (Finding before Hint, then module, check, subject) and capped at 250 stored rows (`MAX_HIGHLIGHTS`). `highlight_count` keeps the true total, and a note records the truncation. An incomplete export adds a note. The parsed object is stored as `Collection.adpeas` and serialized inside `collection.json`.
+
+**Reporting.** `analysis.py` copies the report into `Findings.adpeas`, adds `stats.adpeas_findings` and `stats.adpeas_hints`, and notes incomplete scans. `report.py` and `report_html.py` render an "adPEAS assessment" section when `findings.adpeas` is non-empty: metadata line, module table, the first 25 highlights, artifact names, and notes. Recommendations add an item when Finding rows exist. The HTML report escapes every adPEAS string.
+
+**CLI.** `activehunt adpeas fetch` and `activehunt adpeas run` are subcommands; `collect` accepts the same integration as `--adpeas*` flags. `collect --adpeas` runs a preflight (platform, script lookup, credential compatibility) before LDAP, so an unsupported setup fails without touching the domain. `adpeas run --merge-collection` attaches the report to a saved collection and rewrites `collection.json`, `findings.json`, `report.md`, and `report.html` beside it.
+
 ## Reports
 
 `report.py` renders Markdown from the collection and findings. Path steps look like `` `A` --Edge--> `B` ``. Tables escape `|` and collapse newlines. Recommendations are generated from the findings: privileged roastable accounts, general Kerberoasting, pre-authentication, unconstrained delegation, DCSync, RBCD, path breaking, LAPS, and event logging.
@@ -274,15 +312,16 @@ The console summary prints counts, the five shortest paths, and the output file 
 
 ## Testing
 
-All 98 tests run offline:
+All 134 tests run offline. On non-Windows hosts the Windows-only PowerShell stub test is skipped (133 passed, 1 skipped):
 
-- `tests/conftest.py` builds a synthetic domain (six users, seven groups, four computers, two OUs, one GPO, two containers, ACLs, sessions, local admins) and a `FakeLDAPClient` that returns LDAP-shaped attribute dictionaries.
+- `tests/conftest.py` builds a synthetic domain (six users, seven groups, four computers, two OUs, one GPO, two containers, ACLs, sessions, local admins), a fake LDAP client that returns LDAP-shaped attribute dictionaries, and synthetic adPEAS results (both a parsed `AdPEASReport` and a raw `CacheVersion` 1 JSON export).
 - Security descriptors in tests are real self-relative descriptors built with Impacket's `ldaptypes`, so the ACL parser is tested against real binary input rather than hand-written dictionaries.
 - `test_ldap_client.py` checks that hash arguments reach Impacket as hex strings (not raw bytes) and that the ccache environment variable is restored after the bind.
 - `test_kerberos.py` checks the exact Hashcat layouts against the expected strings.
 - `test_bloodhound.py` validates the exported payload shape, membership links, child objects, and zip contents.
-- `test_analysis.py` checks graph edges, the DCSync collapse, privileged closure, default and custom path searches, and note generation.
-- `test_cli.py` runs `collect`, `enum`, `paths`, `report`, and `roast` end to end with the fake LDAP client and monkeypatched remote/roast calls, including the full output tree and the `--sessions --local-admins` flag path.
+- `test_analysis.py` checks graph edges, the DCSync collapse, privileged closure, default and custom path searches, note generation, and adPEAS inclusion.
+- `test_adpeas.py` covers the JSON parser (severities, category counts, subject/text fallbacks, incomplete exports, truncation, rejected inputs), license-gated fetching and caching, script lookup precedence, module validation, credential mapping, wrapper contents, and run failures/timeouts. On Windows it also writes a stub adPEAS module that implements `Invoke-adPEAS`, `Connect-adPEAS`, and `Disconnect-adPEAS`, then executes the generated wrapper with the real Windows PowerShell in password, Windows-auth, and NT-hash modes to verify the plumbing end to end.
+- `test_cli.py` runs `collect`, `enum`, `paths`, `report`, `roast`, and `adpeas fetch`/`adpeas run` end to end with the fake LDAP client and monkeypatched remote/roast/adPEAS calls, including the full output tree, the `--sessions --local-admins` flag path, `collect --adpeas`, and merge into a saved collection.
 
 ## Extending
 
@@ -300,3 +339,4 @@ All 98 tests run offline:
 - The HTML report uses inline SVG and no JavaScript, so paths cannot be expanded or filtered interactively. That is what BloodHound is for.
 - BloodHound export targets the legacy v5 schema.
 - Roasting requests every SPN of every enabled account; there is no per-account filter beyond `--from-collection` and your own edits to the collection.
+- The adPEAS integration runs only on Windows with PowerShell 5.1, needs a user-fetched adPEAS copy (not bundled, separate license), rejects ccache credentials, expects adPEAS JSON `CacheVersion` 1, and stores at most 250 Finding/Hint rows in the collection.

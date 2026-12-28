@@ -37,6 +37,17 @@ CONFIG_KEYS = {
     "targets",
     "verbose",
     "debug",
+    "adpeas",
+    "adpeas_script",
+    "adpeas_windows_auth",
+    "adpeas_opsec",
+    "adpeas_no_secrets",
+    "adpeas_modules",
+    "adpeas_exclude_modules",
+    "adpeas_scan_timeout",
+    "adpeas_include_privileged",
+    "adpeas_inactive_days",
+    "tools_dir",
 }
 
 HEX_DIGITS = set("0123456789abcdef")

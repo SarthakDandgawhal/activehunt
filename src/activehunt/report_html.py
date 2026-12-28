@@ -405,6 +405,94 @@ def _acl_section(findings: Findings) -> str:
     return "".join(parts)
 
 
+def _adpeas_section(findings: Findings) -> str:
+    adpeas = findings.adpeas or {}
+    if not adpeas:
+        return ""
+    counts = adpeas.get("severity_counts") or {}
+    parts = ['<section class="panel"><h2>adPEAS assessment</h2>']
+    meta_bits = [
+        f"adPEAS {esc(adpeas.get('tool_version') or 'unknown')}",
+        f"domain <code>{esc(adpeas.get('domain') or 'unknown')}</code>",
+        f"server <code>{esc(adpeas.get('server') or 'unknown')}</code>",
+    ]
+    if adpeas.get("scan_start"):
+        meta_bits.append(f"scan started {esc(adpeas['scan_start'])}")
+    meta_bits.append("complete" if adpeas.get("complete", True) else "INCOMPLETE scan")
+    lede = " &middot; ".join(meta_bits)
+    if adpeas.get("completed_modules"):
+        lede += "<br>Modules completed: " + esc(", ".join(adpeas["completed_modules"]))
+    parts.append(f'<p class="lede">{lede}</p>')
+
+    badges = [
+        _badge(f"{counts.get('Finding', 0)} finding(s)", "red"),
+        _badge(f"{counts.get('Hint', 0)} hint(s)", "amber"),
+        _badge(f"{counts.get('Note', 0)} note(s)", "blue"),
+        _badge(f"{counts.get('Secure', 0)} secure", "green"),
+        _badge(f"{counts.get('Standard', 0)} standard", "gray"),
+    ]
+    parts.append(f'<p>{" ".join(badges)}</p>')
+
+    category_counts = adpeas.get("category_counts") or {}
+    if category_counts:
+        rows = []
+        for category in sorted(category_counts):
+            bucket = category_counts[category]
+            rows.append(
+                [
+                    f"<strong>{esc(category)}</strong>",
+                    str(bucket.get("Finding", 0)),
+                    str(bucket.get("Hint", 0)),
+                    str(bucket.get("Note", 0)),
+                    str(bucket.get("Secure", 0)),
+                    str(bucket.get("Standard", 0)),
+                    str(bucket.get("total", 0)),
+                ]
+            )
+        parts.append(_table(["Module", "Finding", "Hint", "Note", "Secure", "Standard", "Total"], rows))
+
+    highlights = adpeas.get("highlights") or []
+    if highlights:
+        parts.append("<h3>adPEAS findings and hints</h3>")
+        shown = highlights[:25]
+        severity_badge = {
+            "Finding": "red",
+            "Hint": "amber",
+        }
+        rows = []
+        for item in shown:
+            badge_kind = severity_badge.get(item.get("severity", ""), "gray")
+            rows.append(
+                [
+                    _badge(item.get("severity", ""), badge_kind),
+                    esc(item.get("category", "")),
+                    esc(item.get("check", "")),
+                    f"<code>{esc(item.get('subject') or '-')}</code>",
+                    esc(item.get("text", "")),
+                ]
+            )
+        parts.append(_table(["Severity", "Module", "Check", "Subject", "Detail"], rows))
+        total_highlights = int(adpeas.get("highlight_count") or len(highlights))
+        if total_highlights > len(shown):
+            parts.append(
+                f'<p class="empty">Showing {len(shown)} of {total_highlights} finding/hint row(s). The full list is in '
+                "the adPEAS HTML and JSON reports.</p>"
+            )
+
+    artifacts = adpeas.get("artifacts") or {}
+    artifact_bits = []
+    for key, label in (("html", "interactive HTML"), ("json", "JSON"), ("text", "text"), ("console", "console transcript")):
+        if artifacts.get(key):
+            artifact_bits.append(f"<code>adpeas/{esc(artifacts[key])}</code> ({esc(label)})")
+    if artifact_bits:
+        parts.append(f'<p class="empty">adPEAS artifacts: {", ".join(artifact_bits)}.</p>')
+    notes = adpeas.get("notes") or []
+    if notes:
+        parts.append('<ul class="notes">' + "".join(f"<li>{esc(note)}</li>" for note in notes) + "</ul>")
+    parts.append("</section>")
+    return "".join(parts)
+
+
 def _notes_section(findings: Findings, collection: Collection) -> str:
     items = "".join(f"<li>{esc(note)}</li>" for note in findings.notes)
     errors = ""
@@ -443,6 +531,7 @@ def render_html(collection: Collection, findings: Findings) -> str:
             _delegation_section(findings),
             _dcsync_section(findings),
             _acl_section(findings),
+            _adpeas_section(findings),
             _notes_section(findings, collection),
             _recommendations_section(findings),
         ]

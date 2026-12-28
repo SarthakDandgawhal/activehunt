@@ -2,7 +2,7 @@
 
 ActiveHunt is a command line tool for Active Directory assessments. It enumerates a domain over LDAP, reads ACLs, finds Kerberoastable and AS-REP roastable accounts, works out how an ordinary user could reach a privileged group, and writes the results as a BloodHound export, a Markdown report, and a single-file HTML report with attack-path diagrams.
 
-It is built on [Impacket](https://github.com/fortra/impacket) and writes the v5 JSON format used by the legacy BloodHound.py collector, so the zip imports into BloodHound 4.2/4.3 without conversion.
+It is built on [Impacket](https://github.com/fortra/impacket) and writes the v5 JSON format used by the legacy BloodHound.py collector, so the zip imports into BloodHound 4.2/4.3 without conversion. On Windows it can also run [adPEAS](https://github.com/61106960/adPEAS) and fold its assessment into the same reports. adPEAS is a separate project with its own license; ActiveHunt does not bundle it.
 
 > Use ActiveHunt only on domains you own or have written permission to test. See [docs/authorized-use.md](docs/authorized-use.md) for what that means on the wire and how to handle the output.
 
@@ -17,6 +17,12 @@ out/
 ├── findings.json                # findings, stats, and paths as JSON
 ├── report.md                    # Markdown report
 ├── report.html                  # self-contained HTML report with SVG path diagrams
+├── adpeas/                      # only with --adpeas or `activehunt adpeas run`
+│   ├── adpeas_report.html       # adPEAS's own interactive report
+│   ├── adpeas_report.json       # adPEAS JSON export (CacheVersion 1)
+│   ├── adpeas_report.txt
+│   ├── adpeas_console.txt       # console transcript
+│   └── adpeas_summary.json      # parsed summary attached to collection.json
 └── bloodhound/
     ├── users.json               # BloodHound v5 collector format
     ├── groups.json
@@ -40,9 +46,10 @@ An example report generated from the synthetic lab fixture in the test suite is 
 - Optionally queries member hosts over SMB/RPC for network sessions (`srvsvc`), interactive logons (`wkssvc`), and local Administrators membership (`samr`).
 - Requests Kerberos service tickets for enabled accounts with SPNs, and AS-REPs for enabled accounts that do not require pre-authentication. Tickets are saved in Hashcat format; ActiveHunt never tries to crack them.
 - Builds an attack graph and reports the shortest path from each starting principal to its nearest high-value target.
+- Optionally runs [adPEAS](https://github.com/61106960/adPEAS) on a Windows host (user-fetched, under its own license) and adds its module counts and Finding/Hint rows to the reports. That brings in ADCS escalation paths (ESC1-ESC5, ESC8, ESC9, ESC13, ESC14, ESC15), GPO policy checks, credential exposure checks, and outdated-system findings that ActiveHunt's own collector does not cover.
 - Exports BloodHound data, writes the reports, and keeps the raw collection for offline re-analysis.
 
-What it deliberately leaves out: exploitation, remote command execution, secret dumping, hash cracking, ADCS certificate template collection, GPO link edges, and domain trusts. "Lateral movement discovery" here means finding paths in the collected graph, not walking them.
+What it deliberately leaves out: exploitation, remote command execution, secret dumping, hash cracking, ADCS certificate template collection of its own, GPO link edges, and domain trusts. "Lateral movement discovery" here means finding paths in the collected graph, not walking them. The optional adPEAS integration calls only adPEAS's assessment entry point, never its AD-modifying functions.
 
 ## Requirements
 
@@ -51,6 +58,7 @@ What it deliberately leaves out: exploitation, remote command execution, secret 
 - A domain account: password, NT hash, AES key, or a Kerberos ccache
 - Network access to a domain controller: TCP 389 for LDAP (636 for LDAPS), TCP 88 for Kerberos, and TCP 445 for `--sessions` / `--local-admins`
 - For Kerberos authentication, use the DNS domain name (`corp.local`), not the NetBIOS name
+- Optional adPEAS integration: a Windows 10/11 or Server 2016+ host with Windows PowerShell 5.1, and a pinned adPEAS copy you fetch yourself. adPEAS is source-available; paid engagements and other commercial use need a commercial license from Sekurity GmbH ([docs/adpeas.md](docs/adpeas.md))
 
 ## Install
 
@@ -111,6 +119,17 @@ activehunt paths --collection out --start alice --target "Domain Admins"
 activehunt report --collection out --max-paths 50
 ```
 
+### Optional: adPEAS on Windows
+
+[adPEAS](https://github.com/61106960/adPEAS) is a PowerShell assessment tool with its own source-available license. ActiveHunt does not bundle it; fetch the pinned build once, then run it and merge the results into an existing collection:
+
+```powershell
+activehunt adpeas fetch --accept-license
+activehunt adpeas run --dc dc01.corp.local -d corp.local -u alice --ask-password --merge-collection out\collection.json
+```
+
+Or run it in the same pass as collection with `collect --adpeas`. On a domain-joined host, `--windows-auth` uses the current Windows logon instead of credentials. The reports gain an "adPEAS assessment" section with per-module counts and the Finding/Hint table. Full details, license terms, and OPSEC options are in [docs/adpeas.md](docs/adpeas.md).
+
 ### Importing into BloodHound
 
 The zip in `out/bloodhound/` uses the v5 JSON schema (users, groups, computers, domains, OUs, GPOs, containers, with `Members`, `Aces`, `Sessions`, `LocalAdmins`, `AllowedToDelegate`, `AllowedToAct`, `SPNTargets`, `HasSIDHistory`, and `ChildObjects`). Upload it through BloodHound Legacy 4.2/4.3's "Upload File(s)" dialog.
@@ -162,6 +181,7 @@ The full key list is in [docs/usage.md](docs/usage.md#configuration-file). Keep 
 - **The BloodHound export targets Legacy 4.2/4.3.** It follows the same schema as BloodHound.py 1.9's legacy collector. BloodHound CE's v6 schema is not emitted yet.
 - **Hashes are sensitive.** `hashes/*.txt` and `report.*` contain ticket material and domain details. Store them like any other assessment evidence.
 - **Antivirus may quarantine Impacket files.** Some endpoint products flag individual Impacket modules as false positives. [docs/setup.md](docs/setup.md#antivirus-and-impacket) has the details and workarounds.
+- **adPEAS is optional and separately licensed.** It runs only on Windows with PowerShell 5.1. ActiveHunt fetches it from upstream on request, never bundles it, and calls only its assessment function. Commercial use of adPEAS needs a commercial license from Sekurity GmbH; `adpeas fetch` requires `--accept-license`.
 
 ## Development
 
@@ -170,12 +190,13 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The test suite is fully offline. It uses a synthetic domain fixture and a fake LDAP client, plus a parser round-trip for real security descriptor bytes built with Impacket's `ldaptypes`. Nothing in the tests contacts a network.
+The test suite is fully offline. It uses a synthetic domain fixture and a fake LDAP client, plus a parser round-trip for real security descriptor bytes built with Impacket's `ldaptypes`. Nothing in the tests contacts a network. One Windows-only test runs the generated adPEAS wrapper against a stub module with the real Windows PowerShell; it is skipped on other platforms.
 
 ## Documentation
 
 - [docs/setup.md](docs/setup.md): installation, credentials, network prerequisites, troubleshooting
 - [docs/usage.md](docs/usage.md): every command and option, config keys, output files, workflows
+- [docs/adpeas.md](docs/adpeas.md): adPEAS integration, license terms, fetch and run options, output mapping
 - [docs/architecture.md](docs/architecture.md): modules, data flow, ACL mapping, graph rules, BloodHound schema
 - [docs/authorized-use.md](docs/authorized-use.md): authorization, what runs on the wire, handling evidence
 
@@ -185,4 +206,4 @@ MIT. See [LICENSE](LICENSE).
 
 ## Credits
 
-Impacket by Fortra and contributors does the LDAP, Kerberos, SMB, and RPC work. The BloodHound JSON layout follows the collector format maintained by the BloodHound.py project, and the ACL right names follow BloodHound's graph model.
+Impacket by Fortra and contributors does the LDAP, Kerberos, SMB, and RPC work. The BloodHound JSON layout follows the collector format maintained by the BloodHound.py project, and the ACL right names follow BloodHound's graph model. adPEAS by Alexander Sturz (Sekurity GmbH) is an optional external integration; it is not bundled and remains under its own source-available license.

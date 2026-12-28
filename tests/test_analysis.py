@@ -20,6 +20,7 @@ from conftest import (
     SID_SVC_SQL,
     SID_TIER1,
     SID_WS01,
+    make_adpeas_report,
     make_collection,
 )
 
@@ -258,3 +259,33 @@ def test_notes_reflect_missing_collection_steps(collection):
     collection.errors = ["host1: session enumeration failed: refused"]
     notes = analyze(collection).findings.notes
     assert any("1 non-fatal collection error(s)" in note for note in notes)
+
+
+# -- adPEAS integration ------------------------------------------------
+def test_no_adpeas_keeps_findings_section_empty(collection):
+    findings = analyze(collection).findings
+    assert findings.adpeas == {}
+    assert "adpeas_findings" not in findings.stats
+
+
+def test_adpeas_results_are_included_in_findings(collection):
+    collection.adpeas = make_adpeas_report()
+    findings = analyze(collection).findings
+    assert findings.adpeas["tool_version"] == "2.16.2"
+    assert findings.adpeas["domain"] == "corp.local"
+    assert len(findings.adpeas["highlights"]) == 5
+    assert findings.stats["adpeas_findings"] == 6
+    assert findings.stats["adpeas_hints"] == 4
+    assert not any("adPEAS scan did not complete" in note for note in findings.notes)
+
+
+def test_incomplete_adpeas_scan_adds_note(collection):
+    report = make_adpeas_report()
+    report.complete = False
+    report.completed_modules = ["Domain", "Creds"]
+    collection.adpeas = report
+    findings = analyze(collection).findings
+    assert findings.adpeas["complete"] is False
+    assert any(
+        "adPEAS scan did not complete" in note and "Domain, Creds" in note for note in findings.notes
+    )

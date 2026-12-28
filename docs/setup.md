@@ -110,9 +110,22 @@ Remote collection is different:
 
 ActiveHunt does not need Domain Admin. A dedicated assessment account with local admin on the hosts you are scoped to test gives the most complete session and local admin data.
 
+## adPEAS (optional)
+
+adPEAS is an optional Windows-only integration that adds ADCS, GPO, credential exposure, and other checks to ActiveHunt's reports. It is not bundled: adPEAS is source-available under its own license (free for internal assessments of your own organization, education, and non-commercial research; paid engagements and other commercial use need a commercial license from Sekurity GmbH).
+
+On a Windows 10/11 or Server 2016+ host with Windows PowerShell 5.1:
+
+```powershell
+activehunt adpeas fetch --accept-license
+activehunt adpeas run --dc dc01.corp.local -d corp.local -u alice --ask-password --merge-collection out\collection.json
+```
+
+The pinned script is stored under `%USERPROFILE%\.activehunt\tools\adPEAS\v2.16.2\` with a `meta.json` recording its SHA-256. Full options, license terms, OPSEC notes, and troubleshooting are in [adpeas.md](adpeas.md).
+
 ## Offline use
 
-`paths` and `report` only need `collection.json` and the installed package. They never contact the domain, which makes them safe to run on an analyst workstation after the collection has been copied over.
+`paths` and `report` only need `collection.json` and the installed package. They never contact the domain, which makes them safe to run on an analyst workstation after the collection has been copied over. The same is true for `report` after `adpeas run --merge-collection`: the adPEAS section is rendered from the stored summary, not by running adPEAS again.
 
 ## Building a wheel
 
